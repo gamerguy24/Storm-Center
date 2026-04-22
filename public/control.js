@@ -1,0 +1,585 @@
+/* ================================================================
+   STORMCENTER — control.js
+   Control Panel Logic
+   Handles: UI controls, state management, NWS data, sync
+   ================================================================ */
+'use strict';
+
+// ── CONSTANTS ────────────────────────────────────────────────────
+const NWS_URL      = 'https://api.weather.gov/alerts/active?event=Tornado%20Warning,Severe%20Thunderstorm%20Warning,Flash%20Flood%20Warning&status=actual&message_type=alert';
+const REFRESH_MS   = 60000;
+const CHANNEL_NAME = 'stormcenter-v1';
+// WebSocket relay — reaches overlay.html running inside OBS's
+// embedded browser (BroadcastChannel/localStorage do NOT cross that
+// process boundary). Override with ?ws=ws://HOST:PORT in the URL.
+const WS_URL = (() => {
+    try {
+        const p = new URLSearchParams(location.search).get('ws');
+        if (p) return p;
+        if (location.protocol === 'https:' || location.protocol === 'http:') {
+            const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+            return `${proto}//${location.host}/ws`;
+        }
+    } catch (_) {}
+    return 'ws://localhost:8787/ws';
+})();
+
+// ── STATE ────────────────────────────────────────────────────────
+let STATE = {
+    scene:           'alert-focus',
+    filters:         { tornado: true, severe: true, flood: true },
+    priorityAlertId: null,
+    ticker:          { enabled: true, speed: 'medium' },
+    banner:          { enabled: true, textOverride: '' },
+    autoRefresh:     true
+};
+
+// ── RUNTIME ──────────────────────────────────────────────────────
+let alerts     = { tornado: [], severe: [], flood: [] };
+let allAlerts  = [];
+let bc         = null;
+let refreshTimer    = null;
+let countdownTimer  = null;
+let countdown       = 60;
+let overlayStatus   = null;
+let ws              = null;
+let wsReconnectTimer = null;
+
+// ── BROADCAST CHANNEL ────────────────────────────────────────────
+function initBC() {
+    try {
+        bc = new BroadcastChannel(CHANNEL_NAME);
+        console.log('Control: BroadcastChannel created successfully');
+        bc.onmessage = (e) => {
+            if (e.data && e.data.type === 'STATUS') {
+                overlayStatus = e.data;
+                updateStatusUI(true, e.data.lastUpdate);
+            }
+        };
+    } catch (err) {
+        console.log('Control: BroadcastChannel not supported, using localStorage fallback:', err);
+        // localStorage fallback
+        window.addEventListener('storage', (e) => {
+            if (e.key === CHANNEL_NAME + '_status') {
+                try {
+                    overlayStatus = JSON.parse(e.newValue || '{}');
+                    updateStatusUI(true, overlayStatus.lastUpdate);
+                } catch (_) {}
+            }
+        });
+    }
+}
+
+function sendEverywhere(msg) {
+    // Same-browser transport (works when control + overlay are in the
+    // same Chrome window during local testing).
+    if (bc) {
+        try { bc.postMessage(msg); } catch (_) {}
+    } else {
+        try { localStorage.setItem(CHANNEL_NAME + '_msg', JSON.stringify(msg)); } catch (_) {}
+    }
+    // Cross-process transport for OBS — REQUIRED for scene switches to
+    // reach the OBS browser source, which lives in a separate process.
+    if (ws && ws.readyState === 1 /* OPEN */) {
+        try { ws.send(JSON.stringify(msg)); } catch (_) {}
+    }
+}
+
+function broadcastState() {
+    const msg = { type: 'STATE', state: STATE, timestamp: Date.now() };
+    console.log('Control: Broadcasting state:', msg);
+    sendEverywhere(msg);
+}
+
+function broadcastRefresh() {
+    sendEverywhere({ type: 'REFRESH' });
+}
+
+// ── WEBSOCKET (to overlay in OBS) ────────────────────────────────
+function initWebSocket() {
+    if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
+    try {
+        ws = new WebSocket(WS_URL);
+    } catch (err) {
+        console.log('Control: WebSocket construct failed, retrying in 2s:', err.message);
+        wsReconnectTimer = setTimeout(initWebSocket, 2000);
+        return;
+    }
+
+    ws.onopen = () => {
+        console.log('Control: WebSocket connected to', WS_URL);
+        updateRelayPill(true);
+        // Push current state immediately so an already-open overlay syncs.
+        broadcastState();
+    };
+
+    ws.onmessage = (e) => {
+        let msg;
+        try { msg = JSON.parse(e.data); } catch (_) { return; }
+        if (!msg || !msg.type) return;
+        if (msg.type === 'STATUS') {
+            overlayStatus = msg;
+            updateStatusUI(true, msg.lastUpdate);
+        } else if (msg.type === 'HELLO') {
+            // Overlay (re)connected — re-send our state so it syncs.
+            broadcastState();
+        }
+    };
+
+    ws.onclose = () => {
+        console.log('Control: WebSocket closed, retrying in 2s');
+        ws = null;
+        updateRelayPill(false);
+        wsReconnectTimer = setTimeout(initWebSocket, 2000);
+    };
+
+    ws.onerror = () => {
+        // onclose will follow; nothing to do here beyond quieting the log.
+    };
+}
+
+function updateRelayPill(connected) {
+    const el = document.getElementById('relay-status');
+    if (!el) return;
+    el.textContent = connected ? 'RELAY: CONNECTED' : 'RELAY: OFFLINE';
+    el.style.color = connected ? 'var(--fld-green)' : 'var(--tor-red)';
+}
+
+// ── NWS FETCH ────────────────────────────────────────────────────
+function getCategory(eventName) {
+    if (!eventName) return null;
+    const e = eventName.toLowerCase();
+    if (e.includes('tornado'))             return 'tornado';
+    if (e.includes('severe thunderstorm')) return 'severe';
+    if (e.includes('flash flood'))         return 'flood';
+    return null;
+}
+
+function parseAlert(feature) {
+    const p   = feature.properties;
+    const par = p.parameters || {};
+    const firstParam = (key) => (par[key] && par[key][0]) || null;
+
+    const expiresRaw  = p.expires || p.ends || null;
+    const expiresDate = expiresRaw ? new Date(expiresRaw) : null;
+    const diffMs      = expiresDate ? (expiresDate - Date.now()) : 0;
+    const diffMin     = Math.max(0, Math.floor(diffMs / 60000));
+    const expText = diffMs <= 0 ? 'EXPIRED'
+        : diffMin < 60 ? `${diffMin} MIN`
+        : `${Math.floor(diffMin / 60)}H ${String(diffMin % 60).padStart(2, '0')}M`;
+
+    const areas = (p.areaDesc || '').split(';').map(s => s.trim()).filter(Boolean);
+
+    let stateCode = 'N/A';
+    const sn = p.senderName || '';
+    const snParts = sn.trim().split(/\s+/);
+    const last = snParts[snParts.length - 1];
+    if (/^[A-Z]{2}$/.test(last)) stateCode = last;
+
+    const nwsHdl = firstParam('NWSheadline');
+
+    // Detection
+    const torDetect = firstParam('tornadoDetection');
+    const windThreat= firstParam('windThreat');
+    const damThreat = firstParam('thunderstormDamageThreat');
+    const fldDetect = firstParam('flashFloodDetection');
+    let detText = torDetect || fldDetect || damThreat || windThreat || '';
+    if (!detText && (p.certainty || '').toLowerCase() === 'observed') detText = 'OBSERVED';
+
+    return {
+        id:          feature.id || p.id,
+        event:       p.event || 'Warning',
+        category:    getCategory(p.event),
+        stateCode,
+        areas,
+        areaDesc:    p.areaDesc || '',
+        headline:    nwsHdl || p.headline || p.event || '',
+        expiresIn:   expText,
+        expired:     diffMs <= 0,
+        expiringSoon: diffMs > 0 && diffMs < 15 * 60000,
+        severity:    p.severity || '',
+        certainty:   p.certainty || '',
+        senderName:  sn,
+        detText,
+        windGust:    firstParam('maxWindGust'),
+        hailSize:    firstParam('hailSize'),
+    };
+}
+
+async function fetchAlerts() {
+    updateStatusUI('loading');
+    try {
+        const res = await fetch(NWS_URL, {
+            headers: { 'User-Agent': '(StormCenter Control, contact@stormcenter.app)', 'Accept': 'application/geo+json' }
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+
+        const parsed = (data.features || []).map(parseAlert).filter(a => !a.expired && a.category);
+        alerts.tornado = parsed.filter(a => a.category === 'tornado' && STATE.filters.tornado);
+        alerts.severe  = parsed.filter(a => a.category === 'severe'  && STATE.filters.severe);
+        alerts.flood   = parsed.filter(a => a.category === 'flood'   && STATE.filters.flood);
+        allAlerts      = [...alerts.tornado, ...alerts.severe, ...alerts.flood];
+
+        updateStatusUI('connected');
+        renderAll();
+        broadcastRefresh(); // Tell overlay to also refresh
+        countdown = 60;
+
+    } catch (e) {
+        console.error('Fetch error:', e);
+        updateStatusUI('error');
+    }
+}
+
+// ── STATUS UI ────────────────────────────────────────────────────
+function updateStatusUI(state, lastUpdate) {
+    const pill  = document.getElementById('status-pill');
+    const dot   = document.getElementById('status-dot');
+    const text  = document.getElementById('status-text');
+    const upd   = document.getElementById('last-update-display');
+    const cpLast = document.getElementById('cp-last-fetch');
+
+    if (!pill) return;
+
+    if (state === 'connected') {
+        pill.className = 'ctrl-status-pill connected';
+        dot.className  = 'status-dot pulse-anim';
+        text.textContent = 'LIVE DATA CONNECTED';
+    } else if (state === 'loading') {
+        pill.className = 'ctrl-status-pill loading';
+        dot.className  = 'status-dot pulse-anim';
+        text.textContent = 'FETCHING DATA...';
+    } else if (state === true && lastUpdate) {
+        pill.className = 'ctrl-status-pill connected';
+        dot.className  = 'status-dot pulse-anim';
+        text.textContent = 'LIVE DATA CONNECTED';
+    } else {
+        pill.className = 'ctrl-status-pill disconnected';
+        dot.className  = 'status-dot';
+        text.textContent = 'DATA UNAVAILABLE';
+    }
+
+    const now = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    if (upd) upd.textContent = now;
+    if (cpLast) cpLast.textContent = now;
+}
+
+// ── RENDER CONTROL UI ────────────────────────────────────────────
+function renderAll() {
+    updateFilterCounts();
+    updateSummaryBadges();
+    renderPriorityList();
+    renderAlertLists();
+    updateBannerPreview();
+}
+
+function updateFilterCounts() {
+    const torCount = alerts.tornado.length + (alerts.tornado.length > 0 || !STATE.filters.tornado ? 0 : 0);
+    const rawTor = (allAlerts.filter(a => a.category === 'tornado').length);
+    const rawSev = (allAlerts.filter(a => a.category === 'severe').length);
+    const rawFld = (allAlerts.filter(a => a.category === 'flood').length);
+
+    const el_tor = document.getElementById('tog-tor-count');
+    const el_sev = document.getElementById('tog-sev-count');
+    const el_fld = document.getElementById('tog-fld-count');
+    if (el_tor) el_tor.textContent = alerts.tornado.length;
+    if (el_sev) el_sev.textContent = alerts.severe.length;
+    if (el_fld) el_fld.textContent = alerts.flood.length;
+}
+
+function updateSummaryBadges() {
+    const tor = alerts.tornado.length;
+    const sev = alerts.severe.length;
+    const fld = alerts.flood.length;
+    setNum('sum-tor',   tor);
+    setNum('sum-sev',   sev);
+    setNum('sum-fld',   fld);
+    setNum('sum-total', tor + sev + fld);
+    setNum('cp-tor-count', tor);
+    setNum('cp-sev-count', sev);
+    setNum('cp-fld-count', fld);
+}
+
+function setNum(id, val) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (el.textContent != val) {
+        el.textContent = val;
+        el.style.transform = 'scale(1.2)';
+        setTimeout(() => { el.style.transform = ''; el.style.transition = 'transform 0.3s ease'; }, 150);
+    }
+}
+
+// ── PRIORITY LIST ────────────────────────────────────────────────
+function renderPriorityList() {
+    const list = document.getElementById('priority-list');
+    if (!list) return;
+
+    if (allAlerts.length === 0) {
+        list.innerHTML = '<div class="no-alerts-msg">No active warnings to select</div>';
+        return;
+    }
+
+    list.innerHTML = allAlerts.map(a => {
+        const isSel = STATE.priorityAlertId === a.id;
+        const areaShort = a.areas.slice(0, 3).join(', ') + (a.areas.length > 3 ? ` +${a.areas.length - 3}` : '');
+        return `<div class="priority-item cat-${a.category}${isSel ? ' selected' : ''}"
+                     data-alert-id="${escAttr(a.id)}"
+                     onclick="selectPriority('${escAttr(a.id)}')">
+            <div class="pi-event">${esc(a.event.toUpperCase())}</div>
+            <div class="pi-area">${esc(areaShort)}</div>
+            <div class="pi-exp">${esc(a.expiresIn)}</div>
+            <div class="pi-state" style="font-family:var(--fd);font-weight:700;font-size:11px;color:rgba(255,255,255,0.4);flex-shrink:0;">${esc(a.stateCode)}</div>
+            ${isSel ? '<div class="pi-selected-badge">FEATURED</div>' : ''}
+        </div>`;
+    }).join('');
+}
+
+function selectPriority(alertId) {
+    if (STATE.priorityAlertId === alertId) {
+        // Toggle off
+        STATE.priorityAlertId = null;
+    } else {
+        STATE.priorityAlertId = alertId;
+    }
+    broadcastState();
+    renderPriorityList();
+}
+window.selectPriority = selectPriority; // expose for onclick
+
+// ── ALERT LISTS ──────────────────────────────────────────────────
+function renderAlertLists() {
+    renderList('cp-tor-list', alerts.tornado);
+    renderList('cp-sev-list', alerts.severe);
+    renderList('cp-fld-list', alerts.flood);
+}
+
+function renderList(id, alertList) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (alertList.length === 0) {
+        el.innerHTML = '<div class="no-alerts-msg">No active warnings</div>';
+        return;
+    }
+    el.innerHTML = alertList.map(a => {
+        const areaStr = a.areas.slice(0, 3).join('; ') + (a.areas.length > 3 ? ` +${a.areas.length - 3}` : '');
+        return `<div class="cp-alert-card cat-${a.category}">
+            <div class="cp-alert-card-event">${esc(a.event.toUpperCase())}</div>
+            <div class="cp-alert-card-area">${esc(areaStr)}</div>
+            <div class="cp-alert-card-footer">
+                <div class="cp-alert-card-exp">⏱ EXP: ${esc(a.expiresIn)}</div>
+                <div class="cp-alert-card-state">${esc(a.stateCode)}</div>
+                ${a.detText ? `<div style="font-family:var(--fd);font-weight:700;font-size:9px;letter-spacing:0.08em;padding:1px 5px;background:rgba(255,255,255,0.07);border:1px solid rgba(255,255,255,0.12);border-radius:2px;color:rgba(255,255,255,0.5);">${esc(a.detText.toUpperCase().substring(0, 16))}</div>` : ''}
+            </div>
+        </div>`;
+    }).join('');
+}
+
+// ── BANNER PREVIEW ───────────────────────────────────────────────
+function updateBannerPreview() {
+    const el = document.getElementById('banner-preview-text');
+    if (!el) return;
+
+    const override = STATE.banner.textOverride;
+    if (override && override.trim()) {
+        el.textContent = '🔒 OVERRIDE: ' + override.trim();
+        el.className = 'banner-preview';
+        return;
+    }
+
+    const topAlert = alerts.tornado[0] || alerts.severe[0] || alerts.flood[0];
+    if (!topAlert) {
+        el.textContent = 'Auto: NO ACTIVE WARNINGS';
+        el.className = 'banner-preview';
+        return;
+    }
+
+    const text = topAlert.headline
+        ? topAlert.headline.toUpperCase().replace(/\.\.\./g, ' — ').substring(0, 120)
+        : `${topAlert.event.toUpperCase()} — ${topAlert.areas.slice(0, 3).join(', ')}`;
+
+    el.textContent = 'Auto: ' + text;
+    el.className = `banner-preview ${topAlert.category === 'tornado' ? 'tor' : topAlert.category === 'severe' ? 'sev' : 'fld'}`;
+}
+
+// ── SCENE SWITCHING ──────────────────────────────────────────────
+function setScene(sceneName) {
+    STATE.scene = sceneName;
+    console.log('Control: Switching scene to', sceneName, 'Broadcasting state:', STATE);
+    broadcastState();
+
+    document.querySelectorAll('.scene-btn').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.scene === sceneName);
+    });
+}
+
+// ── FILTER TOGGLES ───────────────────────────────────────────────
+function applyFiltersToLists(rawAlerts) {
+    alerts.tornado = rawAlerts.filter(a => a.category === 'tornado' && STATE.filters.tornado);
+    alerts.severe  = rawAlerts.filter(a => a.category === 'severe'  && STATE.filters.severe);
+    alerts.flood   = rawAlerts.filter(a => a.category === 'flood'   && STATE.filters.flood);
+    allAlerts      = [...alerts.tornado, ...alerts.severe, ...alerts.flood];
+}
+
+let rawAlerts = [];
+function toggleFilter(filterKey, row) {
+    STATE.filters[filterKey] = !STATE.filters[filterKey];
+    row.classList.toggle('on', STATE.filters[filterKey]);
+    applyFiltersToLists(rawAlerts);
+    broadcastState();
+    renderAll();
+}
+
+// ── COUNTDOWN ────────────────────────────────────────────────────
+function initCountdown() {
+    countdown = 60;
+    countdownTimer = setInterval(() => {
+        countdown--;
+        const el = document.getElementById('cp-countdown');
+        if (el) {
+            el.textContent = countdown;
+            el.className = 'cp-countdown-num' + (countdown <= 10 ? ' urgent' : '');
+        }
+        if (countdown <= 0) {
+            countdown = 60;
+            if (STATE.autoRefresh) fetchAlerts();
+        }
+    }, 1000);
+}
+
+// ── EVENT LISTENERS ──────────────────────────────────────────────
+function setupEventListeners() {
+
+    // Scene buttons
+    const sceneBtns = document.querySelectorAll('.scene-btn');
+    console.log('Control: Found', sceneBtns.length, 'scene buttons');
+    sceneBtns.forEach(btn => {
+        const sceneValue = btn.dataset.scene;
+        console.log('Control: Adding listener to button with scene:', sceneValue);
+        btn.addEventListener('click', () => {
+            console.log('Control: Scene button clicked, scene value:', sceneValue);
+            setScene(sceneValue);
+        });
+    });
+
+    // Filter toggles
+    document.getElementById('tog-tornado')?.addEventListener('click', (e) => {
+        toggleFilter('tornado', e.currentTarget);
+    });
+    document.getElementById('tog-severe')?.addEventListener('click', (e) => {
+        toggleFilter('severe', e.currentTarget);
+    });
+    document.getElementById('tog-flood')?.addEventListener('click', (e) => {
+        toggleFilter('flood', e.currentTarget);
+    });
+
+    // Ticker toggle
+    document.getElementById('tog-ticker')?.addEventListener('click', (e) => {
+        STATE.ticker.enabled = !STATE.ticker.enabled;
+        e.currentTarget.classList.toggle('on', STATE.ticker.enabled);
+        broadcastState();
+    });
+
+    // Speed buttons
+    document.querySelectorAll('.speed-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            STATE.ticker.speed = btn.dataset.speed;
+            document.querySelectorAll('.speed-btn').forEach(b => b.classList.toggle('active', b.dataset.speed === STATE.ticker.speed));
+            broadcastState();
+        });
+    });
+
+    // Banner toggle
+    document.getElementById('tog-banner')?.addEventListener('click', (e) => {
+        STATE.banner.enabled = !STATE.banner.enabled;
+        e.currentTarget.classList.toggle('on', STATE.banner.enabled);
+        broadcastState();
+    });
+
+    // Banner override input
+    const bannerInput = document.getElementById('banner-override');
+    if (bannerInput) {
+        bannerInput.addEventListener('input', () => {
+            STATE.banner.textOverride = bannerInput.value;
+            broadcastState();
+            updateBannerPreview();
+        });
+    }
+
+    // Auto refresh toggle
+    document.getElementById('tog-autorefresh')?.addEventListener('click', (e) => {
+        STATE.autoRefresh = !STATE.autoRefresh;
+        e.currentTarget.classList.toggle('on', STATE.autoRefresh);
+        broadcastState();
+    });
+
+    // Refresh now
+    document.getElementById('btn-refresh')?.addEventListener('click', () => {
+        countdown = 60;
+        fetchAlerts();
+        const el = document.getElementById('cp-countdown');
+        if (el) el.textContent = '60';
+    });
+
+    // Clear priority
+    document.getElementById('btn-clear-priority')?.addEventListener('click', () => {
+        STATE.priorityAlertId = null;
+        broadcastState();
+        renderPriorityList();
+    });
+
+    // Keyboard shortcuts
+    document.addEventListener('keydown', (e) => {
+        if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+        switch (e.key) {
+            case '1': setScene('alert-focus'); break;
+            case '2': setScene('current-situation'); break;
+            case 'r':
+            case 'R':
+                countdown = 60;
+                fetchAlerts();
+                flashBtn('btn-refresh');
+                break;
+            case 't':
+            case 'T':
+                const togTicker = document.getElementById('tog-ticker');
+                if (togTicker) togTicker.click();
+                break;
+            case 'b':
+            case 'B':
+                const togBanner = document.getElementById('tog-banner');
+                if (togBanner) togBanner.click();
+                break;
+        }
+    });
+}
+
+function flashBtn(id) {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    btn.style.background = '#2a8f55';
+    setTimeout(() => { btn.style.background = ''; btn.style.transition = 'background 0.5s ease'; }, 300);
+}
+
+// ── ESCAPE UTILITIES ─────────────────────────────────────────────
+function esc(str) {
+    if (!str) return '';
+    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function escAttr(str) {
+    if (!str) return '';
+    return String(str).replace(/'/g, "\\'").replace(/"/g, '&quot;');
+}
+
+// ── INIT ─────────────────────────────────────────────────────────
+function init() {
+    initBC();
+    initWebSocket();
+    setupEventListeners();
+    broadcastState(); // Send initial state to overlay
+    fetchAlerts();
+    initCountdown();
+}
+
+document.addEventListener('DOMContentLoaded', init);

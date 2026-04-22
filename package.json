@@ -1,0 +1,15 @@
+{
+  "name": "stormcenter",
+  "version": "1.1.0",
+  "description": "StormCenter overlay + control panel + WebSocket relay. Runs locally or on Render.com.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

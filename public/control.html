@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>StormCenter — Control Panel</title>
+    <link rel="stylesheet" href="styles.css">
+    <style>
+        /* Control-panel specific overrides */
+        html, body { background: #07090f; overflow-x: hidden; }
+
+        .ctrl-layout {
+            display: grid;
+            grid-template-columns: 280px 1fr;
+            height: calc(100vh - 56px);
+            overflow: hidden;
+        }
+
+        /* Alert preview card in control panel */
+        .cp-alert-card {
+            background: rgba(255,255,255,0.04);
+            border: 1px solid rgba(255,255,255,0.08);
+            border-radius: 3px;
+            padding: 9px 12px;
+            position: relative;
+            overflow: hidden;
+            flex-shrink: 0;
+            transition: background 0.15s;
+        }
+        .cp-alert-card::before {
+            content: '';
+            position: absolute;
+            left: 0; top: 0; bottom: 0;
+            width: 3px;
+        }
+        .cp-alert-card.cat-tornado::before { background: var(--tor-red); }
+        .cp-alert-card.cat-severe::before  { background: var(--sev-amber); }
+        .cp-alert-card.cat-flood::before   { background: var(--fld-green); }
+        .cp-alert-card-event {
+            font-family: var(--fd);
+            font-weight: 800;
+            font-size: 12px;
+            letter-spacing: 0.07em;
+            color: #fff;
+        }
+        .cp-alert-card-area {
+            font-family: var(--fb);
+            font-size: 11px;
+            color: rgba(255,255,255,0.5);
+            margin-top: 2px;
+            line-height: 1.4;
+        }
+        .cp-alert-card-footer {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-top: 5px;
+        }
+        .cp-alert-card-exp {
+            font-family: var(--fm);
+            font-size: 10px;
+            color: rgba(255,255,255,0.35);
+        }
+        .cp-alert-card-state {
+            font-family: var(--fd);
+            font-weight: 700;
+            font-size: 11px;
+            color: rgba(255,255,255,0.4);
+        }
+
+        /* Summary bar top of main area */
+        .cp-summary-bar {
+            background: #090c1a;
+            border: 1px solid rgba(255,255,255,0.07);
+            border-radius: 5px;
+            padding: 16px 18px;
+        }
+        .cp-summary-row {
+            display: flex;
+            align-items: center;
+            gap: 16px;
+            flex-wrap: wrap;
+        }
+        .cp-sum-badge {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 2px;
+            min-width: 60px;
+        }
+        .cp-sum-badge-num {
+            font-family: var(--fd);
+            font-weight: 900;
+            font-size: 40px;
+            line-height: 1;
+            transition: color 0.4s;
+        }
+        .cp-sum-badge-num.n-tor { color: var(--tor-red); text-shadow: 0 0 12px rgba(232,44,44,0.3); }
+        .cp-sum-badge-num.n-sev { color: var(--sev-amber); text-shadow: 0 0 12px rgba(245,166,35,0.3); }
+        .cp-sum-badge-num.n-fld { color: var(--fld-green); text-shadow: 0 0 12px rgba(0,200,100,0.3); }
+        .cp-sum-badge-lbl {
+            font-family: var(--fd);
+            font-weight: 700;
+            font-size: 9px;
+            letter-spacing: 0.12em;
+            color: rgba(255,255,255,0.3);
+        }
+        .cp-sum-divider {
+            width: 1px;
+            height: 44px;
+            background: rgba(255,255,255,0.08);
+        }
+        .cp-sum-refresh {
+            margin-left: auto;
+            display: flex;
+            flex-direction: column;
+            align-items: flex-end;
+            gap: 6px;
+        }
+        .cp-countdown-row {
+            display: flex;
+            align-items: baseline;
+            gap: 5px;
+            font-family: var(--fd);
+            font-size: 12px;
+            color: rgba(255,255,255,0.35);
+        }
+        .cp-countdown-num {
+            font-family: var(--fm);
+            font-size: 20px;
+            color: var(--accent-cyan);
+            min-width: 28px;
+            text-align: right;
+            transition: color 0.3s;
+        }
+        .cp-countdown-num.urgent { color: var(--tor-red); }
+
+        /* Main panels grid */
+        .cp-panels-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 14px;
+        }
+
+        /* Alert list sections */
+        .cp-section-alerts {
+            background: #090c1a;
+            border: 1px solid rgba(255,255,255,0.07);
+            border-radius: 5px;
+            overflow: hidden;
+        }
+        .cp-section-hdr {
+            padding: 10px 14px;
+            background: rgba(255,255,255,0.025);
+            border-bottom: 1px solid rgba(255,255,255,0.06);
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .cp-section-hdr.tor-hdr { border-left: 3px solid var(--tor-red); }
+        .cp-section-hdr.sev-hdr { border-left: 3px solid var(--sev-amber); }
+        .cp-section-hdr.fld-hdr { border-left: 3px solid var(--fld-green); }
+        .cp-section-hdr-title {
+            font-family: var(--fd);
+            font-weight: 800;
+            font-size: 13px;
+            letter-spacing: 0.08em;
+            color: rgba(255,255,255,0.7);
+            flex: 1;
+        }
+        .cp-section-count {
+            font-family: var(--fd);
+            font-weight: 900;
+            font-size: 16px;
+        }
+        .tor-hdr .cp-section-count { color: var(--tor-red); }
+        .sev-hdr .cp-section-count { color: var(--sev-amber); }
+        .fld-hdr .cp-section-count { color: var(--fld-green); }
+
+        .cp-alert-list-body {
+            padding: 8px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            max-height: 240px;
+            overflow-y: auto;
+        }
+        .cp-alert-list-body::-webkit-scrollbar { width: 3px; }
+        .cp-alert-list-body::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.12); border-radius: 2px; }
+
+        /* Priority item in control */
+        .cp-pri-wrap { padding: 6px 10px; }
+
+        /* Banner preview bar */
+        .banner-preview {
+            background: rgba(0,0,0,0.4);
+            border: 1px solid rgba(255,255,255,0.1);
+            border-radius: 3px;
+            padding: 8px 12px;
+            font-family: var(--fd);
+            font-weight: 700;
+            font-size: 14px;
+            letter-spacing: 0.05em;
+            color: rgba(255,255,255,0.6);
+            min-height: 36px;
+            margin-top: 6px;
+            word-break: break-word;
+        }
+        .banner-preview.tor { color: var(--tor-red); border-color: rgba(232,44,44,0.3); }
+        .banner-preview.sev { color: var(--sev-amber); border-color: rgba(245,166,35,0.3); }
+        .banner-preview.fld { color: var(--fld-green); border-color: rgba(0,200,100,0.3); }
+    </style>
+</head>
+<body class="control-body">
+
+<!-- ── HEADER ──────────────────────────────────────────── -->
+<header class="ctrl-header">
+    <div class="ctrl-logo">
+        <span class="ctrl-logo-bolt">⚡</span>
+        STORMCENTER
+        <span class="ctrl-logo-sub">CONTROL PANEL</span>
+    </div>
+
+    <div class="ctrl-status-pill loading" id="status-pill">
+        <span class="status-dot pulse-anim" id="status-dot"></span>
+        <span id="status-text">CONNECTING...</span>
+    </div>
+
+    <div class="ctrl-last-update" id="last-update-display">—</div>
+    <div class="ctrl-last-update" id="relay-status" style="margin-left:10px; font-family:var(--fd); font-weight:700; letter-spacing:0.1em; color:var(--tor-red);">RELAY: OFFLINE</div>
+</header>
+
+<div class="ctrl-layout">
+
+    <!-- ══════════════════════════════════
+         SIDEBAR — Controls
+    ══════════════════════════════════ -->
+    <aside class="ctrl-sidebar">
+
+        <!-- SCENE SWITCHER -->
+        <div class="ctrl-section">
+            <div class="ctrl-section-title">SCENE</div>
+            <div class="scene-btn-group">
+                <button class="scene-btn active" id="btn-scene-af" data-scene="alert-focus">
+                    <span>🎯</span>
+                    ALERT FOCUS
+                    <span class="scene-key-hint">1</span>
+                </button>
+                <button class="scene-btn" id="btn-scene-cs" data-scene="current-situation">
+                    <span>📊</span>
+                    CURRENT SITUATION
+                    <span class="scene-key-hint">2</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- FILTER TOGGLES -->
+        <div class="ctrl-section">
+            <div class="ctrl-section-title">ALERT FILTERS</div>
+            <div class="filter-group">
+                <div class="toggle-row tor on" id="tog-tornado" data-filter="tornado">
+                    <div class="toggle-dot"></div>
+                    <div class="toggle-label">🌪 TORNADO WARNINGS</div>
+                    <div class="toggle-count" id="tog-tor-count">0</div>
+                </div>
+                <div class="toggle-row sev on" id="tog-severe" data-filter="severe">
+                    <div class="toggle-dot"></div>
+                    <div class="toggle-label">⛈ SEVERE T-STORM</div>
+                    <div class="toggle-count" id="tog-sev-count">0</div>
+                </div>
+                <div class="toggle-row fld on" id="tog-flood" data-filter="flood">
+                    <div class="toggle-dot"></div>
+                    <div class="toggle-label">🌊 FLASH FLOOD</div>
+                    <div class="toggle-count" id="tog-fld-count">0</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- TICKER CONTROL -->
+        <div class="ctrl-section">
+            <div class="ctrl-section-title">TICKER</div>
+            <div class="toggle-row on" id="tog-ticker" style="margin-bottom:8px;">
+                <div class="toggle-dot"></div>
+                <div class="toggle-label">TICKER ENABLED</div>
+            </div>
+            <div class="ctrl-section-title" style="margin-bottom:6px;">SCROLL SPEED</div>
+            <div class="speed-group">
+                <button class="speed-btn" id="spd-slow" data-speed="slow">SLOW</button>
+                <button class="speed-btn active" id="spd-medium" data-speed="medium">MED</button>
+                <button class="speed-btn" id="spd-fast" data-speed="fast">FAST</button>
+            </div>
+        </div>
+
+        <!-- BANNER CONTROL -->
+        <div class="ctrl-section">
+            <div class="ctrl-section-title">BREAKING BANNER</div>
+            <div class="toggle-row on" id="tog-banner" style="margin-bottom:8px;">
+                <div class="toggle-dot"></div>
+                <div class="toggle-label">BANNER ENABLED</div>
+            </div>
+            <div class="ctrl-section-title" style="margin-bottom:5px;">OVERRIDE TEXT (OPTIONAL)</div>
+            <input type="text" class="ctrl-input" id="banner-override" placeholder="Leave blank for auto-generated text…">
+            <div class="banner-preview" id="banner-preview-text">Auto: Waiting for data...</div>
+        </div>
+
+        <!-- AUTO REFRESH -->
+        <div class="ctrl-section">
+            <div class="ctrl-section-title">DATA REFRESH</div>
+            <div class="toggle-row on" id="tog-autorefresh" style="margin-bottom:10px;">
+                <div class="toggle-dot"></div>
+                <div class="toggle-label">AUTO REFRESH (60s)</div>
+            </div>
+            <div style="display:flex;gap:7px;">
+                <button class="ctrl-btn ctrl-btn-primary" id="btn-refresh" style="flex:1;">
+                    ↻ REFRESH NOW
+                </button>
+            </div>
+        </div>
+
+        <!-- KEYBOARD SHORTCUTS -->
+        <div class="ctrl-section" style="border-bottom:none;">
+            <div class="ctrl-section-title">SHORTCUTS</div>
+            <div class="shortcuts-grid">
+                <span class="kbd">1</span> <span class="kbd-desc">Alert Focus scene</span>
+                <span class="kbd">2</span> <span class="kbd-desc">Current Situation scene</span>
+                <span class="kbd">R</span> <span class="kbd-desc">Refresh data now</span>
+                <span class="kbd">T</span> <span class="kbd-desc">Toggle ticker</span>
+                <span class="kbd">B</span> <span class="kbd-desc">Toggle banner</span>
+            </div>
+        </div>
+
+    </aside>
+
+    <!-- ══════════════════════════════════
+         MAIN AREA — Preview + Alerts
+    ══════════════════════════════════ -->
+    <main class="ctrl-main">
+
+        <!-- SUMMARY BAR -->
+        <div class="cp-summary-bar">
+            <div class="cp-summary-row">
+                <div class="cp-sum-badge">
+                    <div class="cp-sum-badge-num n-tor" id="sum-tor">0</div>
+                    <div class="cp-sum-badge-lbl">TORNADO</div>
+                </div>
+                <div class="cp-sum-divider"></div>
+                <div class="cp-sum-badge">
+                    <div class="cp-sum-badge-num n-sev" id="sum-sev">0</div>
+                    <div class="cp-sum-badge-lbl">SEVERE T-STORM</div>
+                </div>
+                <div class="cp-sum-divider"></div>
+                <div class="cp-sum-badge">
+                    <div class="cp-sum-badge-num n-fld" id="sum-fld">0</div>
+                    <div class="cp-sum-badge-lbl">FLASH FLOOD</div>
+                </div>
+                <div class="cp-sum-divider"></div>
+                <div class="cp-sum-badge">
+                    <div class="cp-sum-badge-num" id="sum-total" style="color:rgba(255,255,255,0.6);">0</div>
+                    <div class="cp-sum-badge-lbl">TOTAL</div>
+                </div>
+                <div class="cp-sum-refresh">
+                    <div class="cp-countdown-row">
+                        NEXT REFRESH
+                        <span class="cp-countdown-num" id="cp-countdown">60</span>
+                        SEC
+                    </div>
+                    <div style="font-family:var(--fm);font-size:10px;color:rgba(255,255,255,0.25);">
+                        Last: <span id="cp-last-fetch">—</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- PRIORITY ALERT SELECTOR -->
+        <div class="ctrl-panel">
+            <div class="ctrl-panel-header">
+                <div class="ctrl-panel-title">🎯 MANUAL PRIORITY ALERT OVERRIDE</div>
+                <div style="font-family:var(--fd);font-size:10px;letter-spacing:0.1em;color:rgba(255,255,255,0.3);">CLICK TO FEATURE IN ALERT FOCUS</div>
+            </div>
+            <div class="ctrl-panel-body">
+                <div class="priority-list" id="priority-list">
+                    <div class="no-alerts-msg">Awaiting alert data...</div>
+                </div>
+                <button class="priority-clear-btn" id="btn-clear-priority">✕  CLEAR OVERRIDE — USE AUTO PRIORITY</button>
+            </div>
+        </div>
+
+        <!-- ALERT PREVIEWS -->
+        <div class="cp-panels-grid">
+
+            <!-- TORNADO -->
+            <div class="cp-section-alerts">
+                <div class="cp-section-hdr tor-hdr">
+                    <span>🌪️</span>
+                    <span class="cp-section-hdr-title">TORNADO WARNINGS</span>
+                    <span class="cp-section-count" id="cp-tor-count">0</span>
+                </div>
+                <div class="cp-alert-list-body" id="cp-tor-list">
+                    <div class="no-alerts-msg">No active tornado warnings</div>
+                </div>
+            </div>
+
+            <!-- SEVERE -->
+            <div class="cp-section-alerts">
+                <div class="cp-section-hdr sev-hdr">
+                    <span>⛈️</span>
+                    <span class="cp-section-hdr-title">SEVERE T-STORM WARNINGS</span>
+                    <span class="cp-section-count" id="cp-sev-count">0</span>
+                </div>
+                <div class="cp-alert-list-body" id="cp-sev-list">
+                    <div class="no-alerts-msg">No active severe thunderstorm warnings</div>
+                </div>
+            </div>
+
+            <!-- FLOOD -->
+            <div class="cp-section-alerts" style="grid-column:span 2;">
+                <div class="cp-section-hdr fld-hdr">
+                    <span>🌊</span>
+                    <span class="cp-section-hdr-title">FLASH FLOOD WARNINGS</span>
+                    <span class="cp-section-count" id="cp-fld-count">0</span>
+                </div>
+                <div class="cp-alert-list-body" id="cp-fld-list" style="max-height:160px;">
+                    <div class="no-alerts-msg">No active flash flood warnings</div>
+                </div>
+            </div>
+
+        </div>
+
+    </main>
+</div><!-- /ctrl-layout -->
+
+<script src="control.js"></script>
+</body>
+</html>

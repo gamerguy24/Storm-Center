@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=1920">
+    <title>StormCenter Overlay</title>
+    <style>
+        /* OBS: MUST be transparent */
+        html, body {
+            margin: 0; padding: 0;
+            width: 1920px; height: 1080px;
+            background: transparent !important;
+            overflow: hidden;
+        }
+    </style>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<div id="overlay-root">
+
+    <!-- ═══════════════════════════════════════════════
+         SCENE 1: ALERT FOCUS
+    ═══════════════════════════════════════════════ -->
+    <div id="scene-alert-focus" class="scene scene-active">
+
+        <!-- BREAKING BANNER -->
+        <div class="breaking-banner type-none" id="af-banner">
+            <div class="bn-breaking-pill">
+                <span class="bn-dot"></span>
+                BREAKING
+            </div>
+            <div class="bn-type-badge" id="af-banner-type">WEATHER ALERT</div>
+            <div class="bn-main-text" id="af-banner-text">CONNECTING TO NATIONAL WEATHER SERVICE...</div>
+            <div class="bn-time" id="af-banner-time"></div>
+        </div>
+
+        <!-- LEFT: CAM FEEDS -->
+        <div class="af-cams" id="af-cams">
+            <div class="cam-cell" id="cam-0">
+                <div class="cam-bg"></div>
+                <div class="cam-scanlines"></div>
+                <div class="cam-corner cam-tl"></div>
+                <div class="cam-corner cam-tr"></div>
+                <div class="cam-corner cam-bl"></div>
+                <div class="cam-corner cam-br"></div>
+                <div class="cam-rec" id="cam-rec-0">● REC</div>
+                <div class="cam-footer">
+                    <div class="cam-id">CHASER CAM 1</div>
+                    <div class="cam-loc" id="cam-loc-0">MONITORING...</div>
+                </div>
+            </div>
+            <div class="cam-cell" id="cam-1">
+                <div class="cam-bg"></div>
+                <div class="cam-scanlines"></div>
+                <div class="cam-corner cam-tl"></div>
+                <div class="cam-corner cam-tr"></div>
+                <div class="cam-corner cam-bl"></div>
+                <div class="cam-corner cam-br"></div>
+                <div class="cam-rec" id="cam-rec-1">● REC</div>
+                <div class="cam-footer">
+                    <div class="cam-id">CHASER CAM 2</div>
+                    <div class="cam-loc" id="cam-loc-1">STANDBY</div>
+                </div>
+            </div>
+            <div class="cam-cell" id="cam-2">
+                <div class="cam-bg"></div>
+                <div class="cam-scanlines"></div>
+                <div class="cam-corner cam-tl"></div>
+                <div class="cam-corner cam-tr"></div>
+                <div class="cam-corner cam-bl"></div>
+                <div class="cam-corner cam-br"></div>
+                <div class="cam-rec" id="cam-rec-2">● REC</div>
+                <div class="cam-footer">
+                    <div class="cam-id">SKY CAM</div>
+                    <div class="cam-loc" id="cam-loc-2">STANDBY</div>
+                </div>
+            </div>
+            <div class="cam-cell" id="cam-3">
+                <div class="cam-bg"></div>
+                <div class="cam-scanlines"></div>
+                <div class="cam-corner cam-tl"></div>
+                <div class="cam-corner cam-tr"></div>
+                <div class="cam-corner cam-bl"></div>
+                <div class="cam-corner cam-br"></div>
+                <div class="cam-footer">
+                    <div class="cam-id">NWS OFFICE</div>
+                    <div class="cam-loc" id="cam-loc-3">OPERATIONS</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- CENTER: MAIN ALERT + SIDE STACK -->
+        <div class="af-center">
+            <!-- Main Alert Card -->
+            <div id="af-main-card"></div>
+
+            <!-- Side Alert Stack -->
+            <div class="af-side-stack" id="af-side-stack">
+                <div class="af-side-label">OTHER ACTIVE WARNINGS</div>
+            </div>
+        </div>
+
+        <!-- RIGHT: Transparent area for user radar -->
+        <div class="af-right"></div>
+
+        <!-- TICKER -->
+        <div class="ticker-bar" id="af-ticker-bar">
+            <div class="ticker-label">⚡ ALERTS</div>
+            <div class="ticker-viewport">
+                <div class="ticker-track" id="af-ticker-track">
+                    <span style="color:rgba(255,255,255,0.35); font-style:italic;">LOADING WEATHER ALERT DATA FROM NATIONAL WEATHER SERVICE...</span>
+                </div>
+            </div>
+            <div class="ticker-time-area">
+                <div class="ticker-time" id="af-ticker-time"></div>
+                <div class="ticker-date" id="af-ticker-date"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ═══════════════════════════════════════════════
+         SCENE 2: CURRENT SITUATION
+    ═══════════════════════════════════════════════ -->
+    <div id="scene-current-situation" class="scene">
+
+        <!-- BREAKING BANNER -->
+        <div class="breaking-banner type-none" id="cs-banner">
+            <div class="bn-breaking-pill">
+                <span class="bn-dot"></span>
+                BREAKING
+            </div>
+            <div class="bn-type-badge" id="cs-banner-type">WEATHER ALERT</div>
+            <div class="bn-main-text" id="cs-banner-text">ACTIVE WARNINGS — NATIONAL WEATHER SERVICE</div>
+            <div class="bn-time" id="cs-banner-time"></div>
+        </div>
+
+        <!-- SUBTITLE BAR -->
+        <div class="cs-subtitle">
+            ACTIVE WARNINGS ACROSS THE UNITED STATES &nbsp;—&nbsp; NATIONAL WEATHER SERVICE
+        </div>
+
+        <!-- THREE COLUMNS -->
+        <div class="cs-columns">
+
+            <!-- TORNADO -->
+            <div class="cs-col cs-col-tornado">
+                <div class="cs-col-header">
+                    <div class="cs-col-icon">🌪️</div>
+                    <div class="cs-col-title">TORNADO WARNINGS</div>
+                    <div class="cs-count-row">
+                        <div class="cs-count-num" id="cs-tor-count">0</div>
+                        <div class="cs-count-label">ACTIVE</div>
+                    </div>
+                </div>
+                <div class="cs-alert-list" id="cs-tor-list">
+                    <div class="cs-no-active">NO ACTIVE WARNINGS</div>
+                </div>
+            </div>
+
+            <!-- SEVERE THUNDERSTORM -->
+            <div class="cs-col cs-col-severe">
+                <div class="cs-col-header">
+                    <div class="cs-col-icon">⛈️</div>
+                    <div class="cs-col-title">SEVERE THUNDERSTORM WARNINGS</div>
+                    <div class="cs-count-row">
+                        <div class="cs-count-num" id="cs-sev-count">0</div>
+                        <div class="cs-count-label">ACTIVE</div>
+                    </div>
+                </div>
+                <div class="cs-alert-list" id="cs-sev-list">
+                    <div class="cs-no-active">NO ACTIVE WARNINGS</div>
+                </div>
+            </div>
+
+            <!-- FLASH FLOOD -->
+            <div class="cs-col cs-col-flood">
+                <div class="cs-col-header">
+                    <div class="cs-col-icon">🌊</div>
+                    <div class="cs-col-title">FLASH FLOOD WARNINGS</div>
+                    <div class="cs-count-row">
+                        <div class="cs-count-num" id="cs-fld-count">0</div>
+                        <div class="cs-count-label">ACTIVE</div>
+                    </div>
+                </div>
+                <div class="cs-alert-list" id="cs-fld-list">
+                    <div class="cs-no-active">NO ACTIVE WARNINGS</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- TICKER -->
+        <div class="ticker-bar" id="cs-ticker-bar">
+            <div class="ticker-label">⚡ ALERTS</div>
+            <div class="ticker-viewport">
+                <div class="ticker-track" id="cs-ticker-track">
+                    <span style="color:rgba(255,255,255,0.35); font-style:italic;">LOADING WEATHER ALERT DATA...</span>
+                </div>
+            </div>
+            <div class="ticker-time-area">
+                <div class="ticker-time" id="cs-ticker-time"></div>
+                <div class="ticker-date" id="cs-ticker-date"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- API ERROR (shown over everything) -->
+    <div class="api-error-msg" id="api-error-overlay">
+        📡 NWS DATA UNAVAILABLE — RETRYING...
+    </div>
+
+</div><!-- /overlay-root -->
+
+<script src="overlay.js"></script>
+</body>
+</html>
