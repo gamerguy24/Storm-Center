@@ -31,6 +31,7 @@ let STATE = {
     priorityAlertId: null,
     ticker:          { enabled: true, speed: 'medium' },
     banner:          { enabled: true, textOverride: '' },
+    panels:          { chaserCams: true, alertPanel: true },
     autoRefresh:     true
 };
 
@@ -497,6 +498,20 @@ function setupEventListeners() {
         broadcastState();
     });
 
+    // Chaser cams toggle
+    document.getElementById('tog-cams')?.addEventListener('click', (e) => {
+        STATE.panels.chaserCams = !STATE.panels.chaserCams;
+        e.currentTarget.classList.toggle('on', STATE.panels.chaserCams);
+        broadcastState();
+    });
+
+    // Alert panel toggle
+    document.getElementById('tog-alertpanel')?.addEventListener('click', (e) => {
+        STATE.panels.alertPanel = !STATE.panels.alertPanel;
+        e.currentTarget.classList.toggle('on', STATE.panels.alertPanel);
+        broadcastState();
+    });
+
     // Banner override input
     const bannerInput = document.getElementById('banner-override');
     if (bannerInput) {
@@ -550,6 +565,16 @@ function setupEventListeners() {
             case 'B':
                 const togBanner = document.getElementById('tog-banner');
                 if (togBanner) togBanner.click();
+                break;
+            case 'c':
+            case 'C':
+                const togCams = document.getElementById('tog-cams');
+                if (togCams) togCams.click();
+                break;
+            case 'a':
+            case 'A':
+                const togAlertPanel = document.getElementById('tog-alertpanel');
+                if (togAlertPanel) togAlertPanel.click();
                 break;
         }
     });

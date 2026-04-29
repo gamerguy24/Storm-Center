@@ -173,6 +173,7 @@
   flex-direction: column;
   gap: 3px;
   padding: 4px 3px 4px 4px;
+  transition: opacity 0.35s ease;
 }
 
 .cam-cell {
@@ -253,6 +254,7 @@
   flex-direction: column;
   gap: 6px;
   padding: 8px 8px 8px 10px;
+  transition: opacity 0.35s ease;
 }
 
 /* MAIN ALERT CARD */

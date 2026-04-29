@@ -33,6 +33,7 @@ let STATE = {
     priorityAlertId: null,
     ticker:          { enabled: true, speed: 'medium' },
     banner:          { enabled: true, textOverride: '' },
+    panels:          { chaserCams: true, alertPanel: true },
     autoRefresh:     true
 };
 
@@ -185,6 +186,22 @@ function renderAll() {
     renderSceneCurrentSituation();
     renderTicker();
     renderCamLocations();
+    renderPanelVisibility();
+}
+
+function renderPanelVisibility() {
+    const cams   = document.getElementById('af-cams');
+    const center = document.querySelector('.af-center');
+    if (cams) {
+        const on = STATE.panels.chaserCams;
+        cams.style.opacity = on ? '1' : '0';
+        cams.style.pointerEvents = on ? 'auto' : 'none';
+    }
+    if (center) {
+        const on = STATE.panels.alertPanel;
+        center.style.opacity = on ? '1' : '0';
+        center.style.pointerEvents = on ? 'auto' : 'none';
+    }
 }
 
 // ── BANNER RENDER ────────────────────────────────────────────────
@@ -518,6 +535,7 @@ function applyState(newState) {
     if (newState.filters !== undefined) STATE.filters = { ...STATE.filters, ...newState.filters };
     if (newState.ticker !== undefined) STATE.ticker = { ...STATE.ticker, ...newState.ticker };
     if (newState.banner !== undefined) STATE.banner = { ...STATE.banner, ...newState.banner };
+    if (newState.panels !== undefined) STATE.panels = { ...STATE.panels, ...newState.panels };
 
     console.log('applyState: after merge, STATE.scene is:', STATE.scene);
 
