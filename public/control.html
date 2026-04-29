@@ -191,6 +191,53 @@
         /* Priority item in control */
         .cp-pri-wrap { padding: 6px 10px; }
 
+        /* Stream source rows */
+        .stream-row {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            margin-bottom: 6px;
+        }
+        .stream-label {
+            font-family: var(--fd);
+            font-weight: 700;
+            font-size: 10px;
+            letter-spacing: 0.1em;
+            color: rgba(255,255,255,0.45);
+            min-width: 64px;
+            flex-shrink: 0;
+        }
+        .stream-input {
+            flex: 1;
+            font-size: 11px !important;
+            padding: 6px 8px !important;
+        }
+        .stream-clear {
+            width: 26px;
+            height: 26px;
+            background: rgba(255,255,255,0.05);
+            border: 1px solid rgba(255,255,255,0.1);
+            border-radius: 3px;
+            color: rgba(255,255,255,0.5);
+            cursor: pointer;
+            font-size: 12px;
+            line-height: 1;
+            flex-shrink: 0;
+            transition: all 0.15s;
+        }
+        .stream-clear:hover {
+            background: rgba(232,44,44,0.15);
+            color: var(--tor-red);
+            border-color: rgba(232,44,44,0.3);
+        }
+        .stream-hint {
+            font-family: var(--fb);
+            font-size: 10px;
+            color: rgba(255,255,255,0.3);
+            margin-top: 6px;
+            line-height: 1.4;
+        }
+
         /* Banner preview bar */
         .banner-preview {
             background: rgba(0,0,0,0.4);
@@ -274,6 +321,34 @@
                     <div class="toggle-count" id="tog-fld-count">0</div>
                 </div>
             </div>
+        </div>
+
+        <!-- STREAM SOURCES -->
+        <div class="ctrl-section">
+            <div class="ctrl-section-title">STREAM SOURCES</div>
+            <div id="stream-list">
+                <div class="stream-row">
+                    <div class="stream-label">CAM 1</div>
+                    <input type="text" class="ctrl-input stream-input" data-slot="0" placeholder="YouTube / Twitch / .m3u8 / .mp4 URL…">
+                    <button class="stream-clear" data-slot="0" title="Clear">✕</button>
+                </div>
+                <div class="stream-row">
+                    <div class="stream-label">CAM 2</div>
+                    <input type="text" class="ctrl-input stream-input" data-slot="1" placeholder="YouTube / Twitch / .m3u8 / .mp4 URL…">
+                    <button class="stream-clear" data-slot="1" title="Clear">✕</button>
+                </div>
+                <div class="stream-row">
+                    <div class="stream-label">SKY CAM</div>
+                    <input type="text" class="ctrl-input stream-input" data-slot="2" placeholder="YouTube / Twitch / .m3u8 / .mp4 URL…">
+                    <button class="stream-clear" data-slot="2" title="Clear">✕</button>
+                </div>
+                <div class="stream-row">
+                    <div class="stream-label">NWS</div>
+                    <input type="text" class="ctrl-input stream-input" data-slot="3" placeholder="YouTube / Twitch / .m3u8 / .mp4 URL…">
+                    <button class="stream-clear" data-slot="3" title="Clear">✕</button>
+                </div>
+            </div>
+            <div class="stream-hint">YouTube watch/live URLs, Twitch channels, direct .m3u8/.mp4, or any embeddable URL.</div>
         </div>
 
         <!-- OVERLAY ELEMENTS -->

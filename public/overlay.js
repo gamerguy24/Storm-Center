@@ -34,6 +34,7 @@ let STATE = {
     ticker:          { enabled: true, speed: 'medium' },
     banner:          { enabled: true, textOverride: '' },
     panels:          { chaserCams: true, alertPanel: true },
+    streams:         ['', '', '', ''],
     autoRefresh:     true
 };
 
@@ -187,6 +188,56 @@ function renderAll() {
     renderTicker();
     renderCamLocations();
     renderPanelVisibility();
+    renderStreams();
+}
+
+function buildStreamHTML(rawUrl) {
+    if (!rawUrl) return null;
+    const u = String(rawUrl).trim();
+    if (!u) return null;
+
+    let m = u.match(/(?:youtube\.com\/(?:watch\?v=|live\/|embed\/|shorts\/)|youtu\.be\/)([\w-]{11})/);
+    if (m) {
+        return `<iframe class="cam-stream" src="https://www.youtube.com/embed/${m[1]}?autoplay=1&mute=1&controls=0&modestbranding=1&rel=0&playsinline=1" frameborder="0" allow="autoplay; encrypted-media" allowfullscreen></iframe>`;
+    }
+
+    m = u.match(/twitch\.tv\/([a-zA-Z0-9_]+)/);
+    if (m) {
+        const parent = location.hostname || 'localhost';
+        return `<iframe class="cam-stream" src="https://player.twitch.tv/?channel=${m[1]}&parent=${parent}&autoplay=true&muted=true" frameborder="0" allow="autoplay" allowfullscreen></iframe>`;
+    }
+
+    if (/\.(mp4|webm|mov|m3u8)(\?|$)/i.test(u)) {
+        return `<video class="cam-stream" src="${esc(u)}" autoplay muted loop playsinline></video>`;
+    }
+
+    return `<iframe class="cam-stream" src="${esc(u)}" frameborder="0" allow="autoplay; encrypted-media" allowfullscreen></iframe>`;
+}
+
+function renderStreams() {
+    const streams = Array.isArray(STATE.streams) ? STATE.streams : [];
+    for (let i = 0; i < 4; i++) {
+        const cell = document.getElementById(`cam-${i}`);
+        if (!cell) continue;
+        const url = (streams[i] || '').trim();
+        if ((cell.dataset.streamUrl || '') === url) continue;
+
+        const old = cell.querySelector('.cam-stream');
+        if (old) old.remove();
+
+        const bg  = cell.querySelector('.cam-bg');
+        const rec = cell.querySelector('.cam-rec');
+        if (url) {
+            if (bg) bg.style.display = 'none';
+            if (rec) rec.style.display = 'none';
+            const html = buildStreamHTML(url);
+            if (html) cell.insertAdjacentHTML('afterbegin', html);
+        } else {
+            if (bg) bg.style.display = '';
+            if (rec) rec.style.display = '';
+        }
+        cell.dataset.streamUrl = url;
+    }
 }
 
 function renderPanelVisibility() {
@@ -536,6 +587,7 @@ function applyState(newState) {
     if (newState.ticker !== undefined) STATE.ticker = { ...STATE.ticker, ...newState.ticker };
     if (newState.banner !== undefined) STATE.banner = { ...STATE.banner, ...newState.banner };
     if (newState.panels !== undefined) STATE.panels = { ...STATE.panels, ...newState.panels };
+    if (Array.isArray(newState.streams)) STATE.streams = newState.streams.slice(0, 4);
 
     console.log('applyState: after merge, STATE.scene is:', STATE.scene);
 

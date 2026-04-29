@@ -32,6 +32,7 @@ let STATE = {
     ticker:          { enabled: true, speed: 'medium' },
     banner:          { enabled: true, textOverride: '' },
     panels:          { chaserCams: true, alertPanel: true },
+    streams:         ['', '', '', ''],
     autoRefresh:     true
 };
 
@@ -510,6 +511,35 @@ function setupEventListeners() {
         STATE.panels.alertPanel = !STATE.panels.alertPanel;
         e.currentTarget.classList.toggle('on', STATE.panels.alertPanel);
         broadcastState();
+    });
+
+    // Stream source inputs (debounced so we don't rebuild iframes mid-paste)
+    document.querySelectorAll('.stream-input').forEach(input => {
+        let t = null;
+        const push = () => {
+            const slot = parseInt(input.dataset.slot, 10);
+            if (!Array.isArray(STATE.streams)) STATE.streams = ['', '', '', ''];
+            STATE.streams[slot] = input.value.trim();
+            broadcastState();
+        };
+        input.addEventListener('input', () => {
+            clearTimeout(t);
+            t = setTimeout(push, 400);
+        });
+        input.addEventListener('change', () => { clearTimeout(t); push(); });
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') { clearTimeout(t); push(); input.blur(); }
+        });
+    });
+    document.querySelectorAll('.stream-clear').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const slot = parseInt(btn.dataset.slot, 10);
+            const input = document.querySelector(`.stream-input[data-slot="${slot}"]`);
+            if (input) input.value = '';
+            if (!Array.isArray(STATE.streams)) STATE.streams = ['', '', '', ''];
+            STATE.streams[slot] = '';
+            broadcastState();
+        });
     });
 
     // Banner override input
