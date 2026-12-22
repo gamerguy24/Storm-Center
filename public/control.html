@@ -238,6 +238,127 @@
             line-height: 1.4;
         }
 
+        .obs-url { font-family: var(--fm); font-size: 11px !important; padding: 7px 8px !important; }
+
+        /* App version + update banner */
+        .app-version {
+            margin-left: 14px;
+            padding: 3px 8px;
+            border: 1px solid rgba(255,255,255,0.12);
+            border-radius: 3px;
+            font-family: var(--fd);
+            font-weight: 700;
+            font-size: 11px;
+            letter-spacing: 0.1em;
+            color: rgba(255,255,255,0.45);
+        }
+        .app-version:empty { display: none; }
+        .update-banner {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            padding: 10px 20px;
+            background: rgba(26,111,255,0.14);
+            border-bottom: 1px solid rgba(26,111,255,0.4);
+            font-family: var(--fd);
+            font-weight: 700;
+            font-size: 14px;
+            letter-spacing: 0.05em;
+            color: #fff;
+        }
+        .update-banner[hidden] { display: none; }
+        .update-banner-text { flex: 1; }
+        .update-banner-text small {
+            display: block;
+            font-family: var(--fb);
+            font-weight: 400;
+            font-size: 12px;
+            letter-spacing: 0;
+            color: rgba(255,255,255,0.55);
+        }
+        .update-banner a.ctrl-btn { text-decoration: none; }
+        .update-banner [hidden] { display: none; }
+        /* Banner takes some height — keep the main grid filling the rest */
+        body.has-update-banner .ctrl-layout { height: calc(100vh - 56px - 58px); }
+
+        /* Option button groups (transition style / duration) */
+        .opt-group { display: flex; gap: 5px; }
+        .opt-grid  { display: grid; grid-template-columns: repeat(4, 1fr); }
+        .opt-wide  { grid-column: 1 / -1; }
+        .opt-btn {
+            flex: 1;
+            padding: 7px 4px;
+            background: rgba(255,255,255,0.05);
+            border: 1px solid rgba(255,255,255,0.1);
+            border-radius: 3px;
+            color: rgba(255,255,255,0.45);
+            font-family: var(--fd);
+            font-weight: 700;
+            font-size: 12px;
+            letter-spacing: 0.06em;
+            text-align: center;
+            cursor: pointer;
+            transition: all 0.15s;
+        }
+        .opt-btn:hover  { background: rgba(255,255,255,0.08); color: #fff; }
+        .opt-btn.active { background: rgba(26,111,255,0.2); border-color: rgba(26,111,255,0.5); color: #fff; }
+
+        /* Branding */
+        .brand-preview {
+            --bp-accent: #2f7bff;
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            height: 50px;
+            padding: 0 14px;
+            margin-bottom: 12px;
+            background: #060912;
+            border: 1px solid rgba(255,255,255,0.08);
+            border-bottom: 3px solid var(--bp-accent);
+            border-radius: 3px;
+            font-family: var(--fd);
+            font-weight: 800;
+            font-size: 22px;
+            letter-spacing: 0.05em;
+            color: #fff;
+            overflow: hidden;
+            white-space: nowrap;
+        }
+        .brand-preview b   { font-weight: 800; color: var(--bp-accent); }
+        .brand-preview svg { width: 22px; height: 22px; flex-shrink: 0; color: var(--bp-accent); }
+        .brand-preview img { height: 32px; width: auto; max-width: 120px; object-fit: contain; }
+        .brand-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+        .brand-field  { display: flex; flex-direction: column; }
+        .brand-label {
+            display: block;
+            margin-bottom: 5px;
+            font-family: var(--fd);
+            font-weight: 700;
+            font-size: 10px;
+            letter-spacing: 0.1em;
+            color: rgba(255,255,255,0.45);
+        }
+        .brand-swatches { display: flex; align-items: center; gap: 6px; margin-bottom: 12px; }
+        .brand-swatch {
+            width: 26px; height: 26px;
+            border-radius: 50%;
+            border: 2px solid transparent;
+            cursor: pointer;
+            box-shadow: inset 0 0 0 1px rgba(0,0,0,0.25);
+            transition: transform 0.15s;
+        }
+        .brand-swatch:hover  { transform: scale(1.1); }
+        .brand-swatch.active { border-color: #fff; }
+        .brand-color-input {
+            width: 32px; height: 28px;
+            margin-left: auto;
+            padding: 0;
+            background: none;
+            border: 1px solid rgba(255,255,255,0.15);
+            border-radius: 4px;
+            cursor: pointer;
+        }
+
         /* Banner preview bar */
         .banner-preview {
             background: rgba(0,0,0,0.4);
@@ -275,7 +396,15 @@
 
     <div class="ctrl-last-update" id="last-update-display">—</div>
     <div class="ctrl-last-update" id="relay-status" style="margin-left:10px; font-family:var(--fd); font-weight:700; letter-spacing:0.1em; color:var(--tor-red);">RELAY: OFFLINE</div>
+    <div class="app-version" id="app-version"></div>
 </header>
+
+<!-- Shown only when StormCenter.exe has an update waiting -->
+<div class="update-banner" id="update-banner" hidden>
+    <span class="update-banner-text" id="update-banner-text"></span>
+    <button class="ctrl-btn ctrl-btn-primary" id="btn-update-restart" hidden>RESTART TO UPDATE</button>
+    <a class="ctrl-btn ctrl-btn-primary" id="update-download-link" target="_blank" rel="noopener" hidden>DOWNLOAD FROM GITHUB</a>
+</div>
 
 <div class="ctrl-layout">
 
@@ -283,6 +412,16 @@
          SIDEBAR — Controls
     ══════════════════════════════════ -->
     <aside class="ctrl-sidebar">
+
+        <!-- OBS SETUP -->
+        <div class="ctrl-section">
+            <div class="ctrl-section-title">OBS BROWSER SOURCE</div>
+            <div class="ctrl-gap-row">
+                <input type="text" class="ctrl-input obs-url" id="obs-url" readonly>
+                <button class="ctrl-btn ctrl-btn-primary" id="btn-copy-obs-url">COPY</button>
+            </div>
+            <div class="stream-hint">In OBS: Sources → + → Browser. Paste this URL, set width 1920 and height 1080.</div>
+        </div>
 
         <!-- SCENE SWITCHER -->
         <div class="ctrl-section">
@@ -299,6 +438,69 @@
                     <span class="scene-key-hint">2</span>
                 </button>
             </div>
+        </div>
+
+        <!-- SCENE TRANSITION -->
+        <div class="ctrl-section">
+            <div class="ctrl-section-title">SCENE TRANSITION</div>
+            <div class="opt-group opt-grid" id="trans-styles">
+                <button class="opt-btn" data-trans="cut">CUT</button>
+                <button class="opt-btn active" data-trans="fade">FADE</button>
+                <button class="opt-btn" data-trans="wipe">WIPE</button>
+                <button class="opt-btn" data-trans="slide">SLIDE</button>
+                <button class="opt-btn opt-wide" data-trans="stinger">BRANDED STINGER</button>
+            </div>
+            <div class="ctrl-section-title" style="margin:12px 0 6px;">DURATION</div>
+            <div class="opt-group" id="trans-durations">
+                <button class="opt-btn" data-dur="fast">FAST</button>
+                <button class="opt-btn active" data-dur="medium">MED</button>
+                <button class="opt-btn" data-dur="slow">SLOW</button>
+            </div>
+            <div class="stream-hint">Plays on the overlay whenever you switch scenes.</div>
+        </div>
+
+        <!-- BRANDING -->
+        <div class="ctrl-section">
+            <div class="ctrl-section-title">BRANDING</div>
+            <div class="brand-preview" id="brand-preview"></div>
+
+            <div class="brand-fields">
+                <label class="brand-field">
+                    <span class="brand-label">NAME</span>
+                    <input type="text" class="ctrl-input" id="brand-name" maxlength="20" placeholder="STORM">
+                </label>
+                <label class="brand-field">
+                    <span class="brand-label">ACCENT WORD</span>
+                    <input type="text" class="ctrl-input" id="brand-accent-word" maxlength="20" placeholder="CENTER">
+                </label>
+            </div>
+
+            <span class="brand-label">ACCENT COLOR</span>
+            <div class="brand-swatches" id="brand-swatches">
+                <button class="brand-swatch" data-color="#2f7bff" style="background:#2f7bff" title="Blue"></button>
+                <button class="brand-swatch" data-color="#00a3c4" style="background:#00a3c4" title="Teal"></button>
+                <button class="brand-swatch" data-color="#d62839" style="background:#d62839" title="Red"></button>
+                <button class="brand-swatch" data-color="#f26a1b" style="background:#f26a1b" title="Orange"></button>
+                <button class="brand-swatch" data-color="#7b4dff" style="background:#7b4dff" title="Purple"></button>
+                <button class="brand-swatch" data-color="#1f9d55" style="background:#1f9d55" title="Green"></button>
+                <input type="color" class="brand-color-input" id="brand-color" value="#2f7bff" title="Custom color">
+            </div>
+
+            <span class="brand-label">LOGO</span>
+            <div class="ctrl-gap-row" style="margin-bottom:6px;">
+                <button class="ctrl-btn ctrl-btn-ghost" id="brand-logo-btn" style="flex:1;justify-content:center;">UPLOAD IMAGE…</button>
+                <button class="stream-clear" id="brand-logo-clear" title="Remove logo">✕</button>
+                <input type="file" id="brand-logo-file" accept="image/*" hidden>
+            </div>
+            <input type="text" class="ctrl-input" id="brand-logo-url" placeholder="…or paste an image URL">
+            <div class="stream-hint">Replaces the radar icon. A PNG with a transparent background looks best.</div>
+
+            <label class="brand-field" style="margin-top:10px;">
+                <span class="brand-label">TICKER LABEL</span>
+                <input type="text" class="ctrl-input" id="brand-ticker" maxlength="24" placeholder="WEATHER ALERTS">
+            </label>
+
+            <button class="priority-clear-btn" id="brand-reset">RESET TO DEFAULT BRANDING</button>
         </div>
 
         <!-- FILTER TOGGLES -->
@@ -405,6 +607,10 @@
                     ↻ REFRESH NOW
                 </button>
             </div>
+            <button class="ctrl-btn ctrl-btn-ghost" id="btn-reload-overlay" style="width:100%;justify-content:center;margin-top:7px;">
+                ⟳ RELOAD OVERLAY IN OBS
+            </button>
+            <div class="stream-hint">The overlay also reloads on its own whenever its files are updated.</div>
         </div>
 
         <!-- KEYBOARD SHORTCUTS -->

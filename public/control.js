@@ -6,7 +6,7 @@
 'use strict';
 
 // ── CONSTANTS ────────────────────────────────────────────────────
-const NWS_URL      = 'https://api.weather.gov/alerts/active?event=Tornado%20Warning,Severe%20Thunderstorm%20Warning,Flash%20Flood%20Warning&status=actual&message_type=alert';
+const NWS_URL      = 'https://api.weather.gov/alerts/active?event=Tornado%20Warning,Severe%20Thunderstorm%20Warning,Flash%20Flood%20Warning&status=actual&message_type=alert,update';
 const REFRESH_MS   = 60000;
 const CHANNEL_NAME = 'stormcenter-v1';
 // WebSocket relay — reaches overlay.html running inside OBS's
@@ -33,8 +33,14 @@ let STATE = {
     banner:          { enabled: true, textOverride: '' },
     panels:          { chaserCams: true, alertPanel: true },
     streams:         ['', '', '', ''],
-    autoRefresh:     true
+    autoRefresh:     true,
+    branding:        null,   // filled from DEFAULT_BRANDING / saved settings in loadLook()
+    transition:      { style: 'fade', duration: 'medium' }
 };
+
+const DEFAULT_BRANDING = { name: 'STORM', accentWord: 'CENTER', color: '#2f7bff', logo: '', tickerLabel: 'WEATHER ALERTS' };
+// Branding + transition survive reloads of the control panel
+const LOOK_KEY = 'stormcenter-control-look';
 
 // ── RUNTIME ──────────────────────────────────────────────────────
 let alerts     = { tornado: [], severe: [], flood: [] };
@@ -125,6 +131,12 @@ function initWebSocket() {
         } else if (msg.type === 'HELLO') {
             // Overlay (re)connected — re-send our state so it syncs.
             broadcastState();
+        } else if (msg.type === 'APP_STATUS') {
+            renderAppStatus(msg);
+        } else if (msg.type === 'VERSION') {
+            // Files updated on the server: reload, keeping the live state
+            if (loadedVersion === null) loadedVersion = msg.version;
+            else if (msg.version !== loadedVersion) reloadKeepingState();
         }
     };
 
@@ -138,6 +150,82 @@ function initWebSocket() {
     ws.onerror = () => {
         // onclose will follow; nothing to do here beyond quieting the log.
     };
+}
+
+// ── LIVE UPDATE ──────────────────────────────────────────────────
+// Scene, filters, streams etc. aren't saved anywhere else, so carry them
+// across an automatic reload; otherwise the reload would push defaults
+// to the overlay on air.
+const RELOAD_STATE_KEY = 'stormcenter-reload-state';
+let loadedVersion = null;
+
+function reloadKeepingState() {
+    try { sessionStorage.setItem(RELOAD_STATE_KEY, JSON.stringify(STATE)); } catch (_) {}
+    location.reload();
+}
+
+function restoreStateAfterReload() {
+    try {
+        const saved = JSON.parse(sessionStorage.getItem(RELOAD_STATE_KEY) || 'null');
+        sessionStorage.removeItem(RELOAD_STATE_KEY);
+        if (saved) STATE = { ...STATE, ...saved };
+    } catch (_) {}
+}
+
+// Make the controls match STATE (used after a restore)
+function syncControlsToState() {
+    const tog = (id, on) => document.getElementById(id)?.classList.toggle('on', !!on);
+    tog('tog-tornado', STATE.filters.tornado);
+    tog('tog-severe', STATE.filters.severe);
+    tog('tog-flood', STATE.filters.flood);
+    tog('tog-ticker', STATE.ticker.enabled);
+    tog('tog-banner', STATE.banner.enabled);
+    tog('tog-cams', STATE.panels.chaserCams);
+    tog('tog-alertpanel', STATE.panels.alertPanel);
+    tog('tog-autorefresh', STATE.autoRefresh);
+    document.querySelectorAll('.speed-btn').forEach(b => b.classList.toggle('active', b.dataset.speed === STATE.ticker.speed));
+    document.querySelectorAll('.scene-btn').forEach(b => b.classList.toggle('active', b.dataset.scene === STATE.scene));
+    const banner = document.getElementById('banner-override');
+    if (banner) banner.value = STATE.banner.textOverride || '';
+    document.querySelectorAll('.stream-input').forEach(input => {
+        input.value = (STATE.streams || [])[parseInt(input.dataset.slot, 10)] || '';
+    });
+}
+
+// ── APP VERSION / UPDATES (StormCenter.exe) ──────────────────────
+function renderAppStatus(s) {
+    const versionEl = document.getElementById('app-version');
+    const banner    = document.getElementById('update-banner');
+    const text      = document.getElementById('update-banner-text');
+    const restart   = document.getElementById('btn-update-restart');
+    const link      = document.getElementById('update-download-link');
+    if (!versionEl || !banner) return;
+
+    const u = s.update || {};
+    if (s.mode === 'dev') {
+        versionEl.textContent = 'DEV MODE';
+        versionEl.title = 'Running from node server.js — updates come from the files on disk';
+    } else {
+        versionEl.textContent = u.state === 'downloading' ? `v${s.version} · DOWNLOADING UPDATE…` : `v${s.version}`;
+        versionEl.title = u.state === 'error' ? 'Could not check for updates (no internet?)' : (u.message || 'Up to date');
+    }
+
+    const showRestart = u.state === 'restart-required';
+    const showManual  = u.state === 'manual';
+    banner.hidden  = !(showRestart || showManual);
+    restart.hidden = !showRestart;
+    link.hidden    = !showManual;
+    document.body.classList.toggle('has-update-banner', !banner.hidden);
+    if (showRestart) {
+        text.innerHTML = `StormCenter v${esc(u.latest)} is ready to install.`
+            + '<small>Restarting takes a few seconds — OBS and this page reconnect on their own.</small>';
+        restart.disabled = false;
+        restart.textContent = 'RESTART TO UPDATE';
+    } else if (showManual) {
+        text.innerHTML = `StormCenter v${esc(u.latest)} is available.`
+            + '<small>It couldn\'t be installed automatically — download the new StormCenter.exe and replace the old one.</small>';
+        link.href = u.releaseUrl || '#';
+    }
 }
 
 function updateRelayPill(connected) {
@@ -197,6 +285,7 @@ function parseAlert(feature) {
         areaDesc:    p.areaDesc || '',
         headline:    nwsHdl || p.headline || p.event || '',
         expiresIn:   expText,
+        expiresAt:   expiresDate ? expiresDate.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).toUpperCase() : '',
         expired:     diffMs <= 0,
         expiringSoon: diffMs > 0 && diffMs < 15 * 60000,
         severity:    p.severity || '',
@@ -397,9 +486,10 @@ function updateBannerPreview() {
         return;
     }
 
-    const text = topAlert.headline
-        ? topAlert.headline.toUpperCase().replace(/\.\.\./g, ' — ').substring(0, 120)
-        : `${topAlert.event.toUpperCase()} — ${topAlert.areas.slice(0, 3).join(', ')}`;
+    // Mirrors buildBannerText() in overlay.js
+    const more  = topAlert.areas.length > 4 ? ` +${topAlert.areas.length - 4}` : '';
+    const until = topAlert.expiresAt ? ` — UNTIL ${topAlert.expiresAt}` : '';
+    const text  = `${topAlert.event.toUpperCase()} | ${topAlert.areas.slice(0, 4).join(' · ').toUpperCase()}${more}${until}`;
 
     el.textContent = 'Auto: ' + text;
     el.className = `banner-preview ${topAlert.category === 'tornado' ? 'tor' : topAlert.category === 'severe' ? 'sev' : 'fld'}`;
@@ -431,6 +521,144 @@ function toggleFilter(filterKey, row) {
     applyFiltersToLists(rawAlerts);
     broadcastState();
     renderAll();
+}
+
+// ── BRANDING + TRANSITIONS ───────────────────────────────────────
+const RADAR_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="5.5" opacity="0.55"/><path d="M12 12 19 5"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/></svg>';
+
+function loadLook() {
+    STATE.branding = { ...DEFAULT_BRANDING };
+    try {
+        const saved = JSON.parse(localStorage.getItem(LOOK_KEY) || 'null');
+        if (saved && saved.branding)   STATE.branding   = { ...STATE.branding,   ...saved.branding };
+        if (saved && saved.transition) STATE.transition = { ...STATE.transition, ...saved.transition };
+    } catch (_) {}
+}
+
+function saveLook() {
+    try {
+        localStorage.setItem(LOOK_KEY, JSON.stringify({ branding: STATE.branding, transition: STATE.transition }));
+    } catch (_) {
+        console.warn('Control: could not save branding (logo may be too large for browser storage)');
+    }
+}
+
+function lookChanged() {
+    saveLook();
+    renderLookUI();
+    broadcastState();
+}
+
+function renderLookUI() {
+    const b = STATE.branding;
+    document.querySelectorAll('#trans-styles .opt-btn').forEach(btn =>
+        btn.classList.toggle('active', btn.dataset.trans === STATE.transition.style));
+    document.querySelectorAll('#trans-durations .opt-btn').forEach(btn =>
+        btn.classList.toggle('active', btn.dataset.dur === STATE.transition.duration));
+
+    // Don't clobber a field the operator is typing in
+    const setVal = (id, v) => { const el = document.getElementById(id); if (el && document.activeElement !== el) el.value = v; };
+    setVal('brand-name', b.name);
+    setVal('brand-accent-word', b.accentWord);
+    setVal('brand-ticker', b.tickerLabel);
+    setVal('brand-color', b.color);
+    setVal('brand-logo-url', b.logo.startsWith('data:') ? '' : b.logo);
+    const logoBtn = document.getElementById('brand-logo-btn');
+    if (logoBtn) logoBtn.textContent = b.logo.startsWith('data:') ? 'REPLACE UPLOADED LOGO…' : 'UPLOAD IMAGE…';
+
+    document.querySelectorAll('.brand-swatch').forEach(s =>
+        s.classList.toggle('active', s.dataset.color.toLowerCase() === b.color.toLowerCase()));
+
+    const preview = document.getElementById('brand-preview');
+    if (preview) {
+        preview.style.setProperty('--bp-accent', b.color);
+        preview.innerHTML = (b.logo ? `<img src="${esc(b.logo)}" alt="">` : RADAR_SVG)
+            + `<span>${esc(b.name)}<b>${esc(b.accentWord)}</b></span>`;
+    }
+}
+
+// Scale an uploaded image down (max 160px tall) and return a PNG data URL
+function readLogoFile(file) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = reject;
+        reader.onload = () => {
+            const img = new Image();
+            img.onerror = reject;
+            img.onload = () => {
+                const scale = Math.min(1, 160 / img.height, 640 / img.width);
+                const canvas = document.createElement('canvas');
+                canvas.width  = Math.max(1, Math.round(img.width * scale));
+                canvas.height = Math.max(1, Math.round(img.height * scale));
+                canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+                resolve(canvas.toDataURL('image/png'));
+            };
+            img.src = reader.result;
+        };
+        reader.readAsDataURL(file);
+    });
+}
+
+function setupLookControls() {
+    document.querySelectorAll('#trans-styles .opt-btn').forEach(btn => btn.addEventListener('click', () => {
+        STATE.transition.style = btn.dataset.trans;
+        lookChanged();
+    }));
+    document.querySelectorAll('#trans-durations .opt-btn').forEach(btn => btn.addEventListener('click', () => {
+        STATE.transition.duration = btn.dataset.dur;
+        lookChanged();
+    }));
+
+    // Text fields — debounced so typing doesn't flood the relay
+    const bindText = (id, key, transform = v => v) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        let t = null;
+        el.addEventListener('input', () => {
+            clearTimeout(t);
+            t = setTimeout(() => { STATE.branding[key] = transform(el.value); lookChanged(); }, 250);
+        });
+    };
+    bindText('brand-name', 'name', v => v.toUpperCase());
+    bindText('brand-accent-word', 'accentWord', v => v.toUpperCase());
+    bindText('brand-ticker', 'tickerLabel', v => v.toUpperCase());
+    bindText('brand-logo-url', 'logo', v => v.trim());
+
+    document.querySelectorAll('.brand-swatch').forEach(s => s.addEventListener('click', () => {
+        STATE.branding.color = s.dataset.color;
+        lookChanged();
+    }));
+    document.getElementById('brand-color')?.addEventListener('input', (e) => {
+        STATE.branding.color = e.target.value;
+        lookChanged();
+    });
+
+    const fileInput = document.getElementById('brand-logo-file');
+    document.getElementById('brand-logo-btn')?.addEventListener('click', () => fileInput && fileInput.click());
+    fileInput?.addEventListener('change', async () => {
+        const file = fileInput.files && fileInput.files[0];
+        fileInput.value = '';
+        if (!file) return;
+        try {
+            STATE.branding.logo = await readLogoFile(file);
+            lookChanged();
+        } catch (err) {
+            console.error('Control: could not read logo image', err);
+        }
+    });
+    document.getElementById('brand-logo-clear')?.addEventListener('click', () => {
+        STATE.branding.logo = '';
+        lookChanged();
+    });
+
+    document.getElementById('brand-reset')?.addEventListener('click', () => {
+        STATE.branding = { ...DEFAULT_BRANDING };
+        ['brand-name', 'brand-accent-word', 'brand-ticker', 'brand-logo-url'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.blur();
+        });
+        lookChanged();
+    });
 }
 
 // ── COUNTDOWN ────────────────────────────────────────────────────
@@ -567,6 +795,37 @@ function setupEventListeners() {
         if (el) el.textContent = '60';
     });
 
+    // OBS Browser source URL + copy button
+    const obsUrl = document.getElementById('obs-url');
+    if (obsUrl) {
+        obsUrl.value = `${location.origin}/overlay.html`;
+        obsUrl.addEventListener('focus', () => obsUrl.select());
+    }
+    document.getElementById('btn-copy-obs-url')?.addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        try {
+            await navigator.clipboard.writeText(obsUrl.value);
+        } catch (_) {
+            obsUrl.select();
+            document.execCommand('copy');
+        }
+        btn.textContent = 'COPIED';
+        setTimeout(() => { btn.textContent = 'COPY'; }, 1500);
+    });
+
+    // Install a downloaded app update (StormCenter.exe restarts itself)
+    document.getElementById('btn-update-restart')?.addEventListener('click', (e) => {
+        e.currentTarget.disabled = true;
+        e.currentTarget.textContent = 'RESTARTING…';
+        fetch('/api/update/restart', { method: 'POST' }).catch(() => {});
+    });
+
+    // Force the OBS overlay to reload (e.g. if a stream or font got stuck)
+    document.getElementById('btn-reload-overlay')?.addEventListener('click', () => {
+        sendEverywhere({ type: 'RELOAD' });
+        flashBtn('btn-reload-overlay');
+    });
+
     // Clear priority
     document.getElementById('btn-clear-priority')?.addEventListener('click', () => {
         STATE.priorityAlertId = null;
@@ -629,9 +888,14 @@ function escAttr(str) {
 
 // ── INIT ─────────────────────────────────────────────────────────
 function init() {
+    loadLook();
+    restoreStateAfterReload();   // before anything broadcasts
     initBC();
     initWebSocket();
     setupEventListeners();
+    setupLookControls();
+    syncControlsToState();
+    renderLookUI();
     broadcastState(); // Send initial state to overlay
     fetchAlerts();
     initCountdown();

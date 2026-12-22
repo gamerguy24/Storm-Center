@@ -1,15 +1,62 @@
 {
   "name": "stormcenter",
-  "version": "1.1.0",
-  "description": "StormCenter overlay + control panel + WebSocket relay. Runs locally or on Render.com.",
-  "main": "server.js",
+  "productName": "StormCenter",
+  "version": "1.2.0",
+  "description": "StormCenter — severe weather overlays and control panel for OBS.",
+  "author": "gamerguy24",
+  "main": "electron/main.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "app": "electron .",
+    "dist": "electron-builder --win --publish never"
   },
   "engines": {
     "node": ">=18"
   },
   "dependencies": {
-    "ws": "^8.18.0"
+    "electron-updater": "^6.8.11",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "overrides": {
+    "semver": "^7.8.6"
+  },
+  "build": {
+    "appId": "com.gamerguy24.stormcenter",
+    "productName": "StormCenter",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "server.js",
+      "lib/**",
+      "public/**",
+      "electron/**",
+      "package.json"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "electron/icon.png",
+      "artifactName": "StormCenter-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "StormCenter",
+      "runAfterFinish": true
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "gamerguy24",
+        "repo": "Storm-Center",
+        "releaseType": "release"
+      }
+    ]
   }
 }

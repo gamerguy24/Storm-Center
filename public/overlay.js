@@ -6,17 +6,21 @@
 'use strict';
 
 // ── CONSTANTS ────────────────────────────────────────────────────
-const NWS_URL = 'https://api.weather.gov/alerts/active?event=Tornado%20Warning,Severe%20Thunderstorm%20Warning,Flash%20Flood%20Warning&status=actual&message_type=alert';
+const NWS_URL = 'https://api.weather.gov/alerts/active?event=Tornado%20Warning,Severe%20Thunderstorm%20Warning,Flash%20Flood%20Warning&status=actual&message_type=alert,update';
 const REFRESH_MS     = 60000;
 const BANNER_ROTATE  = 7000;
 const CHANNEL_NAME   = 'stormcenter-v1';
+const PARAMS         = new URLSearchParams(location.search);
+// ?demo=1 renders built-in sample warnings instead of live NWS data —
+// handy for building OBS scenes on a quiet weather day.
+const DEMO           = PARAMS.has('demo');
 // WebSocket relay — lets us receive scene/state changes from the
 // control panel, which lives in a *different* browser process than
 // OBS's embedded CEF. Override with ?ws=ws://HOST:PORT on the URL
 // (useful if OBS is on a different machine than the control panel).
 const WS_URL = (() => {
     try {
-        const p = new URLSearchParams(location.search).get('ws');
+        const p = PARAMS.get('ws');
         if (p) return p;
         if (location.protocol === 'https:' || location.protocol === 'http:') {
             const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -35,18 +39,22 @@ let STATE = {
     banner:          { enabled: true, textOverride: '' },
     panels:          { chaserCams: true, alertPanel: true },
     streams:         ['', '', '', ''],
-    autoRefresh:     true
+    autoRefresh:     true,
+    branding:        { name: 'STORM', accentWord: 'CENTER', color: '#2f7bff', logo: '', tickerLabel: 'WEATHER ALERTS' },
+    transition:      { style: 'fade', duration: 'medium' }
 };
+// Last branding/transition received from the control panel, so OBS keeps
+// the look even when the control panel isn't open.
+const LOOK_KEY = 'stormcenter-overlay-look';
 
 // ── RUNTIME ──────────────────────────────────────────────────────
+let rawAlerts     = [];   // every parsed alert from the last fetch, unfiltered
 let alerts        = { tornado: [], severe: [], flood: [] };
 let allAlerts     = [];
 let refreshTimer  = null;
 let bannerTimer   = null;
 let bannerIdx     = 0;
 let clockTimer    = null;
-let storageTimer  = null;
-let lastStorageValue = null;
 let bc            = null;
 let apiOk         = false;
 let ws            = null;
@@ -62,12 +70,28 @@ function getCategory(eventName) {
     return null;
 }
 
-function getCatColor(cat) {
-    return cat === 'tornado' ? 'var(--tor-red)' : cat === 'severe' ? 'var(--sev-amber)' : 'var(--fld-green)';
+const CAT_SHORT = { tornado: 't-tor', severe: 't-sev', flood: 't-fld' };
+
+// ── FORMATTING ───────────────────────────────────────────────────
+// "5:45 PM EST" in the broadcaster's local time zone (matches the clock)
+function fmtTime(date) {
+    if (!date || isNaN(date)) return '';
+    return date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).toUpperCase();
 }
 
-function getCatLabel(cat) {
-    return cat === 'tornado' ? 'TORNADO WARNING' : cat === 'severe' ? 'SEVERE T-STORM WARNING' : 'FLASH FLOOD WARNING';
+function fmtAreas(areas, max) {
+    const shown = areas.slice(0, max).map(esc).join(' · ');
+    const more  = areas.length > max ? ` <span class="more">+${areas.length - max} MORE</span>` : '';
+    return shown + more;
+}
+
+// "70 MPH" → 70<small>MPH</small>; "1.75" → 1.75<small>IN</small>
+function fmtMeasure(raw, defaultUnit) {
+    if (!raw) return null;
+    const m = String(raw).trim().match(/^([\d.]+)\s*([A-Za-z]*)/);
+    if (!m || parseFloat(m[1]) === 0) return null;
+    const unit = (m[2] || defaultUnit).toUpperCase();
+    return `${esc(m[1])}<small>${esc(unit)}</small>`;
 }
 
 // ── ALERT PARSING ────────────────────────────────────────────────
@@ -86,7 +110,7 @@ function parseAlert(feature) {
 
     const areas = (p.areaDesc || '').split(';').map(s => s.trim()).filter(Boolean);
 
-    // Extract state code from senderName or zone
+    // Extract state code from senderName ("NWS Norman OK" → OK)
     let stateCode = 'N/A';
     const sn = p.senderName || '';
     const snParts = sn.trim().split(/\s+/);
@@ -106,17 +130,21 @@ function parseAlert(feature) {
     const nwsHdl    = firstParam('NWSheadline');
     const zoneCount = (p.geocode && p.geocode.UGC) ? p.geocode.UGC.length : areas.length;
 
-    // Detection badge
+    // Detection badge — only the meaningful tags, never generic certainty words
     let detBadge = null;
     const cert = (p.certainty || '').toLowerCase();
+    const isObs = (s) => /OBSERVED|CONFIRMED/i.test(s || '');
     if (torDetect) {
         const t = torDetect.toUpperCase();
-        detBadge = { text: t, cls: t.includes('OBSERVED') ? 'badge-observed' : t.includes('CONFIRMED') ? 'badge-confirmed' : 'badge-radar' };
-    } else if (cert === 'observed') {
+        detBadge = { text: t, cls: t.includes('CONFIRMED') ? 'badge-confirmed' : t.includes('OBSERVED') ? 'badge-observed' : 'badge-radar' };
+    } else if (damThreat && /CONSIDERABLE|DESTRUCTIVE|CATASTROPHIC/i.test(damThreat)) {
+        const t = damThreat.toUpperCase();
+        detBadge = { text: `${t} DAMAGE THREAT`, cls: /DESTRUCTIVE|CATASTROPHIC/.test(t) ? 'badge-observed' : 'badge-radar' };
+    } else if (fldDetect) {
+        const t = fldDetect.toUpperCase();
+        detBadge = { text: t, cls: isObs(t) ? 'badge-observed' : 'badge-radar' };
+    } else if (cert === 'observed' || isObs(windThreat) || isObs(hailThreat)) {
         detBadge = { text: 'OBSERVED', cls: 'badge-observed' };
-    } else if (windThreat || hailThreat || damThreat || fldDetect) {
-        const tag = (damThreat || windThreat || hailThreat || fldDetect || '').toUpperCase();
-        detBadge = { text: tag, cls: tag.includes('OBSERVED') || tag.includes('DESTRUCTIVE') ? 'badge-observed' : 'badge-radar' };
     }
 
     return {
@@ -127,9 +155,12 @@ function parseAlert(feature) {
         areas,
         areaDesc:    p.areaDesc || '',
         headline:    nwsHdl || p.headline || p.event || '',
+        nwsHeadline: nwsHdl || '',
         sent:        p.sent,
+        sentAt:      p.sent ? fmtTime(new Date(p.sent)) : '',
         expiresRaw,
         expiresDate,
+        expiresAt:   fmtTime(expiresDate),
         expiresIn:   expText,
         expiringSoon: diffMs > 0 && diffMs < 15 * 60000,
         expired:     diffMs <= 0,
@@ -145,25 +176,28 @@ function parseAlert(feature) {
 // ── NWS FETCH ────────────────────────────────────────────────────
 async function fetchAlerts() {
     try {
-        const res = await fetch(NWS_URL, {
-            headers: { 'User-Agent': '(StormCenter Broadcast, contact@stormcenter.app)', 'Accept': 'application/geo+json' }
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = await res.json();
-        const features = (data.features || []);
+        let features;
+        if (DEMO) {
+            features = buildDemoFeatures();
+        } else {
+            const res = await fetch(NWS_URL, {
+                headers: { 'User-Agent': '(StormCenter Broadcast, contact@stormcenter.app)', 'Accept': 'application/geo+json' }
+            });
+            if (!res.ok) throw new Error(`HTTP ${res.status}`);
+            const data = await res.json();
+            features = data.features || [];
+        }
 
-        const parsed = features.map(parseAlert).filter(a => !a.expired && a.category);
-
-        alerts.tornado = parsed.filter(a => a.category === 'tornado' && STATE.filters.tornado);
-        alerts.severe  = parsed.filter(a => a.category === 'severe'  && STATE.filters.severe);
-        alerts.flood   = parsed.filter(a => a.category === 'flood'   && STATE.filters.flood);
-        allAlerts      = [...alerts.tornado, ...alerts.severe, ...alerts.flood];
+        rawAlerts = features.map(parseAlert).filter(a => !a.expired && a.category);
+        applyFilters();
 
         apiOk = true;
         hideApiError();
         renderAll();
+        renderUpdatedStamp();
         sendStatus();
     } catch (e) {
+        // Keep the last good data on air; just flag the feed status.
         console.error('NWS fetch failed:', e);
         apiOk = false;
         showApiError();
@@ -189,6 +223,15 @@ function renderAll() {
     renderCamLocations();
     renderPanelVisibility();
     renderStreams();
+}
+
+// Only touch the DOM when markup actually changes — avoids replaying
+// entry animations and resetting the ticker on every refresh.
+function setHTML(el, html) {
+    if (el._html === html) return false;
+    el.innerHTML = html;
+    el._html = html;
+    return true;
 }
 
 function buildStreamHTML(rawUrl) {
@@ -225,17 +268,13 @@ function renderStreams() {
         const old = cell.querySelector('.cam-stream');
         if (old) old.remove();
 
-        const bg  = cell.querySelector('.cam-bg');
-        const rec = cell.querySelector('.cam-rec');
-        if (url) {
-            if (bg) bg.style.display = 'none';
-            if (rec) rec.style.display = 'none';
-            const html = buildStreamHTML(url);
-            if (html) cell.insertAdjacentHTML('afterbegin', html);
-        } else {
-            if (bg) bg.style.display = '';
-            if (rec) rec.style.display = '';
-        }
+        const bg   = cell.querySelector('.cam-bg');
+        const live = cell.querySelector('.cam-rec');
+        const html = url ? buildStreamHTML(url) : null;
+        if (html) cell.insertAdjacentHTML('afterbegin', html);
+        // LIVE tag only when a real feed is loaded; otherwise a clean NO SIGNAL slate
+        if (bg)   bg.style.display   = html ? 'none' : '';
+        if (live) live.style.display = html ? 'flex' : '';
         cell.dataset.streamUrl = url;
     }
 }
@@ -252,23 +291,23 @@ function renderPanelVisibility() {
         const on = STATE.panels.alertPanel;
         center.style.opacity = on ? '1' : '0';
         center.style.pointerEvents = on ? 'auto' : 'none';
+        // Take over the cam column when the cams are hidden
+        center.classList.toggle('af-center--left', !STATE.panels.chaserCams);
     }
 }
 
 // ── BANNER RENDER ────────────────────────────────────────────────
-function buildBannerAlertList() {
-    return [...alerts.tornado, ...alerts.severe, ...alerts.flood];
-}
-
 function renderBanners() {
-    const all = buildBannerAlertList();
+    const all = allAlerts;
     if (bannerIdx >= all.length) bannerIdx = 0;
     const alert = all.length > 0 ? all[bannerIdx] : null;
+    const override = (STATE.banner.textOverride || '').trim();
 
     for (const prefix of ['af', 'cs']) {
         const bannerEl  = document.getElementById(`${prefix}-banner`);
         const typeEl    = document.getElementById(`${prefix}-banner-type`);
         const textEl    = document.getElementById(`${prefix}-banner-text`);
+        const countEl   = document.getElementById(`${prefix}-banner-time`);
         if (!bannerEl || !typeEl || !textEl) continue;
 
         if (!STATE.banner.enabled) {
@@ -279,43 +318,42 @@ function renderBanners() {
         bannerEl.style.opacity = '1';
         bannerEl.style.pointerEvents = 'auto';
 
-        if (!alert) {
-            bannerEl.className = 'breaking-banner type-none';
-            typeEl.textContent = 'STATUS';
-            textEl.textContent = 'NO ACTIVE SEVERE WEATHER WARNINGS AT THIS TIME';
-            continue;
+        let cls, type, text, count = '';
+        if (alert) {
+            cls  = `type-${alert.category}`;
+            type = alert.event.toUpperCase();
+            text = override || buildBannerText(alert);
+            if (!override && all.length > 1) count = `${bannerIdx + 1} / ${all.length}`;
+        } else {
+            cls  = 'type-none';
+            type = override ? 'UPDATE' : 'ALL CLEAR';
+            text = override || 'No active severe weather warnings at this time';
         }
 
-        const cat = alert.category;
-        bannerEl.className = `breaking-banner type-${cat}`;
-        typeEl.textContent = alert.event.toUpperCase();
+        bannerEl.className = `breaking-banner ${cls}`;
+        typeEl.textContent = type;
+        if (countEl) countEl.textContent = count;
 
-        const rawText = STATE.banner.textOverride
-            ? STATE.banner.textOverride
-            : buildBannerText(alert);
-
-        if (textEl.textContent !== rawText) {
+        if (textEl.textContent !== text) {
             textEl.style.opacity = '0';
             setTimeout(() => {
-                textEl.textContent = rawText;
-                textEl.style.transition = 'opacity 0.35s ease';
+                textEl.textContent = text;
                 textEl.style.opacity = '1';
-            }, 200);
+            }, 250);
         }
     }
 }
 
 function buildBannerText(alert) {
-    const areas = alert.areas.slice(0, 4).join(' • ');
-    const suffix = alert.stateCode !== 'N/A' ? ` — ${alert.stateCode}` : '';
-    if (alert.headline && alert.headline.length < 100) return alert.headline.toUpperCase().replace(/\.\.\./g, ' — ');
-    return `${alert.event.toUpperCase()}${suffix} — ${areas}`;
+    const areas = alert.areas.slice(0, 4).join(' · ');
+    const more  = alert.areas.length > 4 ? ` +${alert.areas.length - 4}` : '';
+    const until = alert.expiresAt ? `  —  UNTIL ${alert.expiresAt}` : '';
+    return `${areas}${more}${until}`;
 }
 
 function rotateBanner() {
-    const all = buildBannerAlertList();
-    if (all.length <= 1) return;
-    bannerIdx = (bannerIdx + 1) % all.length;
+    if (allAlerts.length <= 1) return;
+    bannerIdx = (bannerIdx + 1) % allAlerts.length;
     renderBanners();
 }
 
@@ -331,254 +369,340 @@ function renderMainAlertCard() {
     const a = getPriorityAlert();
 
     if (!a) {
-        card.innerHTML = `
-<div class="main-alert-card cat-none" style="background:rgba(8,11,24,0.9);border:1px solid rgba(255,255,255,0.08);border-radius:4px;padding:24px 18px;">
-    <div style="font-family:var(--fd);font-weight:800;font-size:18px;letter-spacing:0.08em;color:rgba(255,255,255,0.35);text-align:center;">
-        NO ACTIVE WARNINGS
+        setHTML(card, `
+<div class="main-alert-card cat-none">
+    <div class="mac-head">
+        <div class="mac-head-text">
+            <div class="mac-kicker">National Weather Service</div>
+            <div class="mac-event">No Active Warnings</div>
+        </div>
     </div>
-    <div style="font-family:var(--fb);font-size:12px;color:rgba(255,255,255,0.2);text-align:center;margin-top:6px;">
-        Monitoring NWS — next check in 60s
+    <div class="mac-empty">
+        <div class="mac-empty-sub">Monitoring tornado, severe thunderstorm and flash flood warnings nationwide.</div>
     </div>
-</div>`;
+</div>`);
+        card.dataset.alertId = '';
         return;
     }
 
-    const cat  = a.category;
-    const cols = { tornado: 'sv-tor', severe: 'sv-sev', flood: 'sv-fld' };
-    const colClass = cols[cat] || '';
+    const cat = a.category;
+    const stat = (label, value, cls = '') =>
+        `<div class="mac-stat">
+            <div class="mac-label mac-stat-label">${label}</div>
+            <div class="mac-stat-value ${value ? cls : 'is-empty'}">${value || '—'}</div>
+        </div>`;
 
-    // Build stats row
-    let statsHtml = `
-<div class="mac-stat">
-    <div class="mac-stat-label">ZONES</div>
-    <div class="mac-stat-value ${colClass}">${a.zoneCount}</div>
-</div>
-<div class="mac-stat">
-    <div class="mac-stat-label">STATE</div>
-    <div class="mac-stat-value sv-data">${esc(a.stateCode)}</div>
-</div>
-<div class="mac-stat">
-    <div class="mac-stat-label">SEVERITY</div>
-    <div class="mac-stat-value">${esc(a.severity.toUpperCase() || 'N/A')}</div>
-</div>`;
+    let statsHtml = stat('ZONES', String(a.zoneCount), 'is-accent');
+    if (cat === 'flood') {
+        statsHtml += stat('STATE', a.stateCode !== 'N/A' ? esc(a.stateCode) : null);
+        statsHtml += stat('SEVERITY', esc(a.severity.toUpperCase()));
+    } else {
+        statsHtml += stat('MAX HAIL', fmtMeasure(a.hailSize, 'IN'));
+        statsHtml += stat('MAX WIND', fmtMeasure(a.windGust, 'MPH'));
+    }
 
-    // Build details
+    // Details
     let detailsHtml = '';
-    const addDetail = (key, val) => {
-        if (!val) return;
+    const addDetail = (key, valHtml) => {
+        if (!valHtml) return;
         detailsHtml += `<div class="mac-detail-row">
-            <div class="mac-detail-key">${esc(key)}</div>
-            <div class="mac-detail-val">${esc(val)}</div>
+            <div class="mac-label">${key}</div>
+            <div class="mac-detail-val">${valHtml}</div>
         </div>`;
     };
 
-    const areasStr = a.areas.slice(0, 5).join(', ') + (a.areas.length > 5 ? ` +${a.areas.length - 5} more` : '');
-    addDetail('AREAS', areasStr);
-    addDetail('ISSUED BY', a.senderName);
-
-    if (cat === 'tornado') {
-        if (a.torDetect) addDetail('DETECTION', a.torDetect);
-        if (a.hailSize) addDetail('HAIL SIZE', a.hailSize + ' in');
-        if (a.windGust) addDetail('WIND', a.windGust);
-    } else if (cat === 'severe') {
-        if (a.windThreat || a.windGust) addDetail('WIND THREAT', a.windThreat || a.windGust);
-        if (a.hailThreat || a.hailSize) addDetail('HAIL', `${a.hailSize ? a.hailSize + ' in' : ''}${a.hailThreat ? ' — ' + a.hailThreat : ''}`);
-        if (a.damThreat) addDetail('DAMAGE', a.damThreat);
-    } else {
-        if (a.fldDetect) addDetail('DETECTION', a.fldDetect);
+    addDetail('AREAS', fmtAreas(a.areas, 6));
+    const badgeText = a.detBadge ? a.detBadge.text : '';
+    if (cat === 'severe') {
+        if (a.windThreat) addDetail('WIND', esc(a.windThreat));
+        if (a.hailThreat) addDetail('HAIL', esc(a.hailThreat));
+        if (a.damThreat && !badgeText.startsWith(a.damThreat.toUpperCase())) addDetail('DAMAGE', esc(a.damThreat));
     }
-    addDetail('CERTAINTY', a.certainty);
+    addDetail('ISSUED', esc(a.sentAt));
 
     const expClass = a.expiringSoon ? 'exp-soon' : '';
+    const isNew = card.dataset.alertId !== String(a.id);
 
-    card.innerHTML = `
-<div class="main-alert-card cat-${cat}">
-    <div class="mac-top-bar"></div>
-    <div class="mac-header">
-        <div>
-            <div class="mac-event">${esc(a.event.toUpperCase())}</div>
-            <div class="mac-expires ${expClass}">EXPIRES IN ${esc(a.expiresIn)}</div>
+    const html = `
+<div class="main-alert-card cat-${cat}${isNew ? ' is-new' : ''}">
+    <div class="mac-head">
+        <div class="mac-head-text">
+            <div class="mac-kicker">${esc(a.senderName || 'National Weather Service')}</div>
+            <div class="mac-event">${esc(a.event)}</div>
         </div>
         ${a.detBadge ? `<div class="mac-detection-badge ${a.detBadge.cls}">${esc(a.detBadge.text)}</div>` : ''}
     </div>
-    <div class="mac-divider"></div>
+    <div class="mac-timebar">
+        <div class="mac-expires ${expClass}">
+            <span class="mac-label">EXPIRES IN</span>
+            <span class="mac-expires-val">${esc(a.expiresIn)}</span>
+        </div>
+        ${a.expiresAt ? `<div class="mac-until">UNTIL ${esc(a.expiresAt)}</div>` : ''}
+    </div>
     <div class="mac-stats-row">${statsHtml}</div>
-    <div class="mac-divider"></div>
     <div class="mac-details">${detailsHtml}</div>
 </div>`;
+
+    // Compare without the animation class so a countdown tick doesn't re-animate
+    if (card._html && card._html.replace(' is-new', '') === html.replace(' is-new', '')) return;
+    setHTML(card, html);
+    card.dataset.alertId = String(a.id);
 }
+
+const SIDE_MAX = 5;
 
 function renderSideStack() {
     const stack = document.getElementById('af-side-stack');
     if (!stack) return;
 
     const priority = getPriorityAlert();
-    const others = allAlerts.filter(a => !priority || a.id !== priority.id).slice(0, 4);
-
-    // Keep label
-    let html = '<div class="af-side-label">OTHER ACTIVE WARNINGS</div>';
+    const others = allAlerts.filter(a => !priority || a.id !== priority.id);
 
     if (others.length === 0) {
-        if (stack.children.length > 1) stack.innerHTML = html;
+        setHTML(stack, '');
         return;
     }
 
-    others.forEach(a => {
-        const areaShort = a.areas.slice(0, 2).join(', ') + (a.areas.length > 2 ? '…' : '');
-        html += `<div class="side-alert-card cat-${a.category}">
-            <div>
-                <div class="sac-event">${esc(a.event.toUpperCase())}</div>
-                <div class="sac-area">${esc(areaShort)}</div>
+    let html = `<div class="af-side-label">OTHER ACTIVE WARNINGS</div>`;
+    others.slice(0, SIDE_MAX).forEach(a => {
+        html += `<div class="side-alert-card cat-${a.category}${a.expiringSoon ? ' exp-soon' : ''}">
+            <div class="sac-main">
+                <div class="sac-event">${esc(a.event)}</div>
+                <div class="sac-area">${a.areas.slice(0, 3).map(esc).join(' · ')}</div>
             </div>
-            <div class="sac-exp">⏱ ${esc(a.expiresIn)}</div>
+            <div class="sac-exp"><small>EXPIRES</small>${esc(a.expiresIn)}</div>
         </div>`;
     });
-    stack.innerHTML = html;
+    if (others.length > SIDE_MAX) {
+        html += `<div class="af-side-more">+ ${others.length - SIDE_MAX} MORE IN EFFECT</div>`;
+    }
+    setHTML(stack, html);
 }
 
 // ── RENDER: SCENE 2 — CURRENT SITUATION ─────────────────────────
-function renderSceneCurrentSituation() {
-    renderCSColumn('tor', alerts.tornado);
-    renderCSColumn('sev', alerts.severe);
-    renderCSColumn('fld', alerts.flood);
+const CS_MAX_ROWS = 9;
+
+const STATE_NAMES = {
+    AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California', CO: 'Colorado',
+    CT: 'Connecticut', DE: 'Delaware', DC: 'District of Columbia', FL: 'Florida', GA: 'Georgia',
+    HI: 'Hawaii', ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa', KS: 'Kansas',
+    KY: 'Kentucky', LA: 'Louisiana', ME: 'Maine', MD: 'Maryland', MA: 'Massachusetts',
+    MI: 'Michigan', MN: 'Minnesota', MS: 'Mississippi', MO: 'Missouri', MT: 'Montana',
+    NE: 'Nebraska', NV: 'Nevada', NH: 'New Hampshire', NJ: 'New Jersey', NM: 'New Mexico',
+    NY: 'New York', NC: 'North Carolina', ND: 'North Dakota', OH: 'Ohio', OK: 'Oklahoma',
+    OR: 'Oregon', PA: 'Pennsylvania', RI: 'Rhode Island', SC: 'South Carolina', SD: 'South Dakota',
+    TN: 'Tennessee', TX: 'Texas', UT: 'Utah', VT: 'Vermont', VA: 'Virginia', WA: 'Washington',
+    WV: 'West Virginia', WI: 'Wisconsin', WY: 'Wyoming', PR: 'Puerto Rico', GU: 'Guam',
+    VI: 'U.S. Virgin Islands', AS: 'American Samoa',
+};
+
+// "Payne, OK; Lincoln, OK" → counties without the repeated state + "Oklahoma".
+// Multi-state warnings keep the suffixes and list the states ("OK / TX").
+function splitAreas(a) {
+    const states = [];
+    const names = a.areas.map(s => {
+        const m = s.match(/^(.*),\s*([A-Z]{2})$/);
+        if (!m) return s;
+        if (!states.includes(m[2])) states.push(m[2]);
+        return m[1];
+    });
+    if (states.length === 1) return { counties: names, state: STATE_NAMES[states[0]] || states[0] };
+    if (states.length > 1)   return { counties: a.areas, state: states.map(s => states.length === 2 ? (STATE_NAMES[s] || s) : s).join(' / ') };
+    return { counties: a.areas, state: a.stateCode !== 'N/A' ? (STATE_NAMES[a.stateCode] || a.stateCode) : '' };
 }
 
-function renderCSColumn(key, alertList) {
+function renderSceneCurrentSituation() {
+    renderCSColumn('tor', alerts.tornado, STATE.filters.tornado);
+    renderCSColumn('sev', alerts.severe,  STATE.filters.severe);
+    renderCSColumn('fld', alerts.flood,   STATE.filters.flood);
+
+    const totalEl = document.getElementById('cs-total');
+    if (totalEl) {
+        const n = allAlerts.length;
+        totalEl.textContent = n === 0
+            ? 'No tornado, severe thunderstorm or flash flood warnings in effect'
+            : `${n} active warning${n === 1 ? '' : 's'} from the National Weather Service`;
+    }
+}
+
+function renderCSColumn(key, alertList, enabled) {
     const countEl = document.getElementById(`cs-${key}-count`);
     const listEl  = document.getElementById(`cs-${key}-list`);
     if (!countEl || !listEl) return;
 
-    countEl.textContent = alertList.length;
+    // A filtered-out category shows "—", never a misleading 0
+    countEl.textContent = enabled ? alertList.length : '—';
 
     if (alertList.length === 0) {
-        listEl.innerHTML = '<div class="cs-no-active">NO ACTIVE WARNINGS</div>';
+        setHTML(listEl, `<div class="cs-no-active">${enabled ? 'No warnings in effect' : 'Not shown'}</div>`);
         return;
     }
 
-    listEl.innerHTML = alertList.map(a => {
-        const areaStr = a.areas.slice(0, 4).join('; ') + (a.areas.length > 4 ? ` +${a.areas.length - 4} more` : '');
-        const headlineShort = a.headline.length > 120 ? a.headline.substring(0, 117) + '…' : a.headline;
-        const tagText = a.detBadge ? a.detBadge.text : (a.certainty || '').toUpperCase();
-        return `<div class="cs-card">
-            <div class="cs-card-areas">${esc(a.areas.slice(0, 3).join('; '))}${a.areas.length > 3 ? ` +${a.areas.length - 3}` : ''}</div>
-            <div class="cs-card-desc">${esc(headlineShort)}</div>
-            <div class="cs-card-footer">
-                <div class="cs-card-exp">EXP: ${esc(a.expiresIn)}</div>
-                ${tagText ? `<div class="cs-card-tag">${esc(tagText)}</div>` : ''}
+    let html = alertList.slice(0, CS_MAX_ROWS).map(a => {
+        const { counties, state } = splitAreas(a);
+        const shown = counties.slice(0, 4).map(esc).join(' · ');
+        const more  = counties.length > 4 ? ` <span class="more">+${counties.length - 4}</span>` : '';
+        // Only call out tags that change the story — not routine "radar indicated"
+        const b = a.detBadge;
+        const tag = b && (b.cls !== 'badge-radar' || /DAMAGE/.test(b.text)) ? b.text : '';
+        return `<div class="cs-row${a.expiringSoon ? ' exp-soon' : ''}">
+            <div class="cs-row-areas">${shown}${more}</div>
+            <div class="cs-row-meta">
+                ${state ? `<span class="cs-row-state">${esc(state)}</span>` : ''}
+                ${tag ? `<span class="cs-row-tag">${esc(tag)}</span>` : ''}
+                <span class="cs-row-until">Until <b>${esc(a.expiresAt || a.expiresIn)}</b></span>
             </div>
         </div>`;
     }).join('');
+    if (alertList.length > CS_MAX_ROWS) {
+        html += `<div class="cs-more">+ ${alertList.length - CS_MAX_ROWS} more in effect</div>`;
+    }
+    setHTML(listEl, html);
+}
+
+function renderUpdatedStamp() {
+    const el = document.getElementById('cs-updated');
+    if (el) el.innerHTML = `<strong>UPDATED ${esc(fmtTime(new Date()))}</strong>${DEMO ? 'Demo data' : 'Source: National Weather Service'}`;
 }
 
 // ── RENDER: TICKER ───────────────────────────────────────────────
-const TICKER_SPEEDS = { slow: 80, medium: 45, fast: 22 };
+// Scroll speed in pixels per second, so long and short tickers read
+// at the same pace.
+const TICKER_SPEEDS = { slow: 70, medium: 110, fast: 170 };
 
 function renderTicker() {
+    let half;
+    if (allAlerts.length === 0) {
+        half = '<span class="t-msg">NO ACTIVE SEVERE WEATHER WARNINGS NATIONWIDE AT THIS TIME</span><span class="t-sep"></span>';
+    } else {
+        half = allAlerts.map(a => {
+            const areas = a.areas.slice(0, 3).map(esc).join(' · ');
+            const until = a.expiresAt ? `<span class="t-exp">UNTIL ${esc(a.expiresAt)}</span>` : '';
+            return `<span class="t-item ${CAT_SHORT[a.category]}"><span class="t-tag">${esc(a.event.toUpperCase())}</span><span class="t-area">${areas}</span>${until}</span><span class="t-sep"></span>`;
+        }).join('');
+    }
+
     for (const prefix of ['af', 'cs']) {
         const bar   = document.getElementById(`${prefix}-ticker-bar`);
         const track = document.getElementById(`${prefix}-ticker-track`);
         if (!bar || !track) continue;
 
-        if (!STATE.ticker.enabled) {
-            bar.style.opacity = '0';
-            continue;
-        }
-        bar.style.opacity = '1';
-
-        if (allAlerts.length === 0) {
-            track.innerHTML = '<span style="color:rgba(255,255,255,0.35);font-style:italic;">NO ACTIVE SEVERE WEATHER WARNINGS NATIONWIDE AT THIS TIME &nbsp;&nbsp;&nbsp; NO ACTIVE SEVERE WEATHER WARNINGS NATIONWIDE AT THIS TIME</span>';
-            track.style.animationDuration = '25s';
-            continue;
-        }
-
-        const segments = allAlerts.map(a => {
-            const catCls = a.category === 'tornado' ? 't-tor' : a.category === 'severe' ? 't-sev' : 't-fld';
-            const label  = a.event.toUpperCase();
-            const areas  = a.areas.slice(0, 3).join(', ');
-            return `<span class="${catCls}">⚠ ${esc(label)}</span> <span class="t-area">${esc(areas)}</span> <span class="t-exp">[EXP: ${esc(a.expiresIn)}]</span> <span class="t-sep">◆</span>`;
-        }).join(' ');
-
-        const doubled = segments + '&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;' + segments;
-        const spd = TICKER_SPEEDS[STATE.ticker.speed] || TICKER_SPEEDS.medium;
-        track.style.animationDuration = spd + 's';
-        track.innerHTML = doubled;
+        bar.style.opacity = STATE.ticker.enabled ? '1' : '0';
+        // Two identical halves → translateX(-50%) loops seamlessly
+        setHTML(track, half + half);
+        sizeTicker(track);
     }
+}
+
+function sizeTicker(track) {
+    const pxPerSec = TICKER_SPEEDS[STATE.ticker.speed] || TICKER_SPEEDS.medium;
+    const halfWidth = track.scrollWidth / 2;
+    if (halfWidth > 0) track.style.animationDuration = (halfWidth / pxPerSec).toFixed(1) + 's';
 }
 
 // ── RENDER: CAM LOCATIONS ────────────────────────────────────────
 function renderCamLocations() {
-    const camsAreas = allAlerts.slice(0, 3).map(a => {
-        const area = a.areas[0] || 'UNKNOWN';
-        return `${area.toUpperCase().substring(0, 20)}${a.stateCode !== 'N/A' ? ', ' + a.stateCode : ''}`;
-    });
-
+    // Area names from NWS already include the state ("Payne, OK")
     for (let i = 0; i < 3; i++) {
         const el = document.getElementById(`cam-loc-${i}`);
-        if (el && camsAreas[i]) el.textContent = camsAreas[i];
+        const a = allAlerts[i];
+        if (el) el.textContent = (a && a.areas[0]) || 'STANDBY';
     }
 }
 
 // ── SCENE SWITCHING ──────────────────────────────────────────────
-function switchScene(sceneName) {
-    console.log('switchScene called with:', sceneName);
-    
-    if (!sceneName) {
-        console.error('switchScene: no sceneName provided');
-        return;
-    }
-    
-    // Validate the sceneName
+const TRANSITION_MS = { fast: 450, medium: 750, slow: 1100 };
+const EASE_IN_OUT   = 'cubic-bezier(0.65, 0, 0.35, 1)';
+let activeTransition = null;
+
+function switchScene(sceneName, animate = false) {
     if (sceneName !== 'alert-focus' && sceneName !== 'current-situation') {
         console.error('switchScene: invalid sceneName:', sceneName);
         return;
     }
-    
-    const targetId = `scene-${sceneName}`;
-    console.log('Looking for element with id:', targetId);
-    
-    const scenes = document.querySelectorAll('.scene');
-    console.log('Found total scenes:', scenes.length);
-    
-    // Show all scene IDs that exist
-    scenes.forEach(s => {
-        console.log('  - Scene found:', s.id, 'class:', s.className);
-    });
-    
-    // Remove active class from all scenes
-    scenes.forEach(s => {
-        if (s.classList.contains('scene-active')) {
-            console.log('Removing active from:', s.id);
-            s.classList.remove('scene-active');
+    // A new switch mid-transition snaps the running one to its end state
+    if (activeTransition) activeTransition.finish();
+
+    const to    = document.getElementById(`scene-${sceneName}`);
+    const from  = document.querySelector('.scene.scene-active');
+    const layer = document.getElementById('scene-transition');
+    if (!to || from === to) return;
+
+    const style = animate ? STATE.transition.style : 'cut';
+    const ms    = TRANSITION_MS[STATE.transition.duration] || TRANSITION_MS.medium;
+
+    const anims  = [];
+    const timers = [];
+    const t = {
+        finish() {
+            timers.forEach(clearTimeout);
+            anims.forEach(a => a.cancel());
+            document.querySelectorAll('.scene').forEach(s => {
+                s.classList.toggle('scene-active', s === to);
+                s.classList.remove('scene-top');
+            });
+            if (layer) delete layer.dataset.mode;
+            if (activeTransition === t) activeTransition = null;
         }
-    });
-    
-    // Add active to target scene
-    const target = document.getElementById(targetId);
-    if (target) {
-        console.log('Found target scene, adding active class');
-        target.classList.add('scene-active');
-        console.log('Scene switched to:', sceneName);
-        console.log('Target element opacity should be 1, class is now:', target.className);
+    };
+
+    if (style === 'cut' || !from || !to.animate || !layer) { t.finish(); return; }
+    activeTransition = t;
+
+    const run = (el, keyframes, opts) => anims.push(el.animate(keyframes, { easing: EASE_IN_OUT, ...opts }));
+
+    if (style === 'stinger') {
+        // Brand-colored panel leads in, logo panel follows; scenes swap while covered.
+        // Easing sits on each keyframe so every move accelerates and settles.
+        const total = Math.round(ms * 2.2);
+        const X = 2400;
+        layer.dataset.mode = 'stinger';
+        run(layer.querySelector('.st-panel-a'), [
+            { transform: `translateX(${-X}px)`, offset: 0, easing: EASE_IN_OUT },
+            { transform: 'translateX(0)',       offset: 0.40, easing: EASE_IN_OUT },
+            { transform: 'translateX(0)',       offset: 0.62, easing: EASE_IN_OUT },
+            { transform: `translateX(${X}px)`,  offset: 1 },
+        ], { duration: total, easing: 'linear' });
+        run(layer.querySelector('.st-panel-b'), [
+            { transform: `translateX(${-X}px)`, offset: 0, easing: EASE_IN_OUT },
+            { transform: `translateX(${-X}px)`, offset: 0.06, easing: EASE_IN_OUT },
+            { transform: 'translateX(0)',       offset: 0.44, easing: EASE_IN_OUT },
+            { transform: 'translateX(0)',       offset: 0.56, easing: EASE_IN_OUT },
+            { transform: `translateX(${X}px)`,  offset: 0.94 },
+            { transform: `translateX(${X}px)`,  offset: 1 },
+        ], { duration: total, easing: 'linear' });
+        timers.push(setTimeout(() => {
+            from.classList.remove('scene-active');
+            to.classList.add('scene-active');
+        }, total * 0.5));
     } else {
-        console.error('switchScene: could not find element with id:', targetId);
-        // Try to list all elements with id that starts with 'scene'
-        const allScenes = document.querySelectorAll('[id^="scene"]');
-        console.error('Found these scene elements:', allScenes.length);
-        allScenes.forEach(s => console.error('  - ', s.id));
+        to.classList.add('scene-active', 'scene-top');
+        if (style === 'wipe') {
+            layer.dataset.mode = 'wipe';
+            run(to, [{ clipPath: 'inset(0 100% 0 0)' }, { clipPath: 'inset(0 0% 0 0)' }], { duration: ms });
+            // Clip the outgoing scene in step so it can't show through transparent areas
+            run(from, [{ clipPath: 'inset(0 0 0 0%)' }, { clipPath: 'inset(0 0 0 100%)' }], { duration: ms, fill: 'forwards' });
+            run(layer.querySelector('.st-edge'), [{ transform: 'translateX(-10px)' }, { transform: 'translateX(1920px)' }], { duration: ms });
+        } else if (style === 'slide') {
+            run(to,   [{ transform: 'translateX(100%)' }, { transform: 'translateX(0)' }],     { duration: ms });
+            run(from, [{ transform: 'translateX(0)' },    { transform: 'translateX(-100%)' }], { duration: ms, fill: 'forwards' });
+        } else { // fade
+            run(to,   [{ opacity: 0 }, { opacity: 1 }], { duration: ms, easing: 'ease' });
+            run(from, [{ opacity: 1 }, { opacity: 0 }], { duration: ms, easing: 'ease', fill: 'forwards' });
+        }
     }
+
+    Promise.all(anims.map(a => a.finished))
+        .then(() => { if (activeTransition === t) t.finish(); })
+        .catch(() => {}); // cancelled by a newer switch
 }
 
-// ── APPLY STATE (from BroadcastChannel) ─────────────────────────
+// ── APPLY STATE (from BroadcastChannel / WebSocket) ─────────────
 function applyState(newState) {
-    if (!newState) {
-        console.log('applyState: no newState provided');
-        return;
-    }
-    
-    console.log('applyState: current scene:', STATE.scene, 'new state scene:', newState.scene);
-    
+    if (!newState) return;
+
     const prevScene = STATE.scene;
-    
+
     // Simple object merge - copy all top-level properties
     if (newState.scene !== undefined) STATE.scene = newState.scene;
     if (newState.priorityAlertId !== undefined) STATE.priorityAlertId = newState.priorityAlertId;
@@ -588,30 +712,68 @@ function applyState(newState) {
     if (newState.banner !== undefined) STATE.banner = { ...STATE.banner, ...newState.banner };
     if (newState.panels !== undefined) STATE.panels = { ...STATE.panels, ...newState.panels };
     if (Array.isArray(newState.streams)) STATE.streams = newState.streams.slice(0, 4);
-
-    console.log('applyState: after merge, STATE.scene is:', STATE.scene);
+    if (newState.branding !== undefined) STATE.branding = { ...STATE.branding, ...newState.branding };
+    if (newState.transition !== undefined) STATE.transition = { ...STATE.transition, ...newState.transition };
+    if (newState.branding !== undefined || newState.transition !== undefined) saveLook();
 
     // Re-filter alerts based on new filter settings
     applyFilters();
 
-    // Switch scene if it changed
-    if (STATE.scene !== prevScene) {
-        console.log('applyState: Scene changed from', prevScene, 'to', STATE.scene, '- calling switchScene');
-        switchScene(STATE.scene);
-    } else {
-        console.log('applyState: Scene did not change');
-    }
-    
+    renderBranding();
+    if (STATE.scene !== prevScene) switchScene(STATE.scene, true);
+
     renderAll();
 }
 
+// ── BRANDING ─────────────────────────────────────────────────────
+function loadLook() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(LOOK_KEY) || 'null');
+        if (saved && saved.branding)   STATE.branding   = { ...STATE.branding,   ...saved.branding };
+        if (saved && saved.transition) STATE.transition = { ...STATE.transition, ...saved.transition };
+    } catch (_) {}
+}
+
+function saveLook() {
+    try { localStorage.setItem(LOOK_KEY, JSON.stringify({ branding: STATE.branding, transition: STATE.transition })); } catch (_) {}
+}
+
+// Blend a #rrggbb color toward white (amount 0–1)
+function lighten(hex, amount) {
+    const n = parseInt(hex.slice(1), 16);
+    const mix = (c) => Math.round(c + (255 - c) * amount);
+    return `rgb(${mix(n >> 16)}, ${mix((n >> 8) & 255)}, ${mix(n & 255)})`;
+}
+
+function renderBranding() {
+    const b = STATE.branding;
+    const root = document.getElementById('overlay-root');
+    const color = /^#[0-9a-f]{6}$/i.test(b.color || '') ? b.color : '#2f7bff';
+    if (root) {
+        root.style.setProperty('--ov-brand', color);
+        root.style.setProperty('--ov-brand-lite', lighten(color, 0.5));
+    }
+
+    const mark = b.logo
+        ? `<img src="${esc(b.logo)}" alt="">`
+        : '<svg><use href="#i-radar"/></svg>';
+    const words = (b.name || b.accentWord)
+        ? `<span>${esc(b.name)}<b>${esc(b.accentWord)}</b></span>`
+        : '';
+    const html = mark + words;
+    document.querySelectorAll('.bn-brand, .st-brand').forEach(el => setHTML(el, html));
+
+    const label = (b.tickerLabel || '').trim() || 'WEATHER ALERTS';
+    document.querySelectorAll('.ticker-label').forEach(el => {
+        if (el.textContent !== label) el.textContent = label;
+    });
+}
+
 function applyFilters() {
-    // Re-segment from allAlerts raw list
-    const rawAll = [...alerts.tornado, ...alerts.severe, ...alerts.flood];
-    // Fetch was already done; just re-filter by toggles
-    alerts.tornado = rawAll.filter(a => a.category === 'tornado' && STATE.filters.tornado);
-    alerts.severe  = rawAll.filter(a => a.category === 'severe'  && STATE.filters.severe);
-    alerts.flood   = rawAll.filter(a => a.category === 'flood'   && STATE.filters.flood);
+    // Filter from the unfiltered list so re-enabling a category brings its alerts back
+    alerts.tornado = rawAlerts.filter(a => a.category === 'tornado' && STATE.filters.tornado);
+    alerts.severe  = rawAlerts.filter(a => a.category === 'severe'  && STATE.filters.severe);
+    alerts.flood   = rawAlerts.filter(a => a.category === 'flood'   && STATE.filters.flood);
     allAlerts      = [...alerts.tornado, ...alerts.severe, ...alerts.flood];
 }
 
@@ -626,48 +788,35 @@ function hideApiError() {
 }
 
 // ── BROADCAST CHANNEL ────────────────────────────────────────────
+// Version of the overlay files this page loaded with (sent by server.js)
+let loadedVersion = null;
+
+function handleMessage(msg) {
+    if (!msg || !msg.type) return;
+    switch (msg.type) {
+        case 'STATE':   applyState(msg.state); break;
+        case 'REFRESH': fetchAlerts();         break;
+        case 'RELOAD':  location.reload();     break;
+        case 'VERSION':
+            // Overlay files were updated on the server — pick them up automatically.
+            // After reloading, the control panel re-sends its state on our HELLO.
+            if (loadedVersion === null) loadedVersion = msg.version;
+            else if (msg.version !== loadedVersion) location.reload();
+            break;
+    }
+}
+
 function initBroadcastChannel() {
     try {
         bc = new BroadcastChannel(CHANNEL_NAME);
-        console.log('Overlay: BroadcastChannel initialized successfully');
-        bc.onmessage = (e) => {
-            const msg = e.data;
-            console.log('Overlay: Received via BroadcastChannel:', msg);
-            if (!msg || !msg.type) return;
-            switch (msg.type) {
-                case 'STATE':
-                    console.log('Overlay: STATE message received, applying:', msg.state);
-                    applyState(msg.state);
-                    break;
-                case 'REFRESH':
-                    console.log('Overlay: REFRESH message received');
-                    fetchAlerts();
-                    break;
-            }
-        };
+        bc.onmessage = (e) => handleMessage(e.data);
     } catch (err) {
-        console.log('Overlay: BroadcastChannel not available, setting up localStorage listener:', err.message);
         // BroadcastChannel not supported — use localStorage fallback
         window.addEventListener('storage', (e) => {
-            console.log('Overlay: Storage event fired, key:', e.key);
-            if (e.key === CHANNEL_NAME + '_msg') {
-                try {
-                    const msg = JSON.parse(e.newValue || '{}');
-                    console.log('Overlay: Message from localStorage:', msg);
-                    if (msg.type === 'STATE') {
-                        console.log('Overlay: Applying STATE from localStorage');
-                        applyState(msg.state);
-                    }
-                    if (msg.type === 'REFRESH') {
-                        console.log('Overlay: Fetching alerts from localStorage signal');
-                        fetchAlerts();
-                    }
-                } catch (parseErr) {
-                    console.error('Overlay: Error parsing localStorage message:', parseErr);
-                }
-            }
+            if (e.key !== CHANNEL_NAME + '_msg') return;
+            try { handleMessage(JSON.parse(e.newValue || '{}')); }
+            catch (parseErr) { console.error('Overlay: Error parsing localStorage message:', parseErr); }
         });
-        console.log('Overlay: Storage listener configured for key:', CHANNEL_NAME + '_msg');
     }
 }
 
@@ -714,20 +863,10 @@ function initWebSocket() {
     ws.onmessage = (e) => {
         let msg;
         try { msg = JSON.parse(e.data); } catch (_) { return; }
-        if (!msg || !msg.type) return;
-        console.log('Overlay: WS message received:', msg.type);
-        switch (msg.type) {
-            case 'STATE':
-                applyState(msg.state);
-                break;
-            case 'REFRESH':
-                fetchAlerts();
-                break;
-        }
+        handleMessage(msg);
     };
 
     ws.onclose = () => {
-        console.log('Overlay: WebSocket closed, retrying in 2s');
         ws = null;
         wsReconnectTimer = setTimeout(initWebSocket, 2000);
     };
@@ -740,17 +879,58 @@ function initWebSocket() {
 // ── CLOCK ────────────────────────────────────────────────────────
 function updateClocks() {
     const now = new Date();
-    const timeStr = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'short' });
+    const timeStr = fmtTime(now);
     const dateStr = now.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }).toUpperCase();
 
     for (const prefix of ['af', 'cs']) {
         const t = document.getElementById(`${prefix}-ticker-time`);
         const d = document.getElementById(`${prefix}-ticker-date`);
-        const b = document.getElementById(`${prefix}-banner-time`);
-        if (t) t.textContent = timeStr;
-        if (d) d.textContent = dateStr;
-        if (b) b.textContent = timeStr;
+        if (t && t.textContent !== timeStr) t.textContent = timeStr;
+        if (d && d.textContent !== dateStr) d.textContent = dateStr;
     }
+}
+
+// ── DEMO DATA (?demo=1) ──────────────────────────────────────────
+const DEMO_T0 = Date.now();
+const DEMO_ALERTS = [
+    { event: 'Tornado Warning', areas: 'Payne, OK; Lincoln, OK; Creek, OK', office: 'NWS Norman OK', min: 38,
+      params: { tornadoDetection: 'OBSERVED', hailSize: '1.75', maxWindGust: '80 MPH' }, certainty: 'Observed', severity: 'Extreme' },
+    { event: 'Tornado Warning', areas: 'Lowndes, MS; Noxubee, MS', office: 'NWS Jackson MS', min: 12,
+      params: { tornadoDetection: 'RADAR INDICATED', hailSize: '1.00' }, certainty: 'Possible', severity: 'Extreme' },
+    { event: 'Severe Thunderstorm Warning', areas: 'Tulsa, OK; Wagoner, OK; Rogers, OK; Okmulgee, OK; Mayes, OK', office: 'NWS Tulsa OK', min: 44,
+      params: { maxWindGust: '70 MPH', hailSize: '1.25', windThreat: 'RADAR INDICATED', hailThreat: 'RADAR INDICATED', thunderstormDamageThreat: 'CONSIDERABLE' }, severity: 'Severe' },
+    { event: 'Severe Thunderstorm Warning', areas: 'Sebastian, AR; Crawford, AR', office: 'NWS Tulsa OK', min: 55,
+      params: { maxWindGust: '60 MPH', hailSize: '1.00', windThreat: 'RADAR INDICATED', hailThreat: 'RADAR INDICATED' }, severity: 'Severe' },
+    { event: 'Severe Thunderstorm Warning', areas: 'Dallas, TX; Ellis, TX; Kaufman, TX', office: 'NWS Fort Worth TX', min: 72,
+      params: { maxWindGust: '60 MPH', hailSize: '0.75', windThreat: 'OBSERVED', hailThreat: 'RADAR INDICATED' }, severity: 'Severe' },
+    { event: 'Severe Thunderstorm Warning', areas: 'Shelby, TN; Fayette, TN', office: 'NWS Memphis TN', min: 31,
+      params: { maxWindGust: '60 MPH', windThreat: 'RADAR INDICATED' }, severity: 'Severe' },
+    { event: 'Flash Flood Warning', areas: 'Harris, TX; Fort Bend, TX', office: 'NWS Houston/Galveston TX', min: 160,
+      params: { flashFloodDetection: 'RADAR INDICATED', NWSheadline: 'FLASH FLOOD WARNING FOR HARRIS AND FORT BEND COUNTIES — 2 TO 4 INCHES OF RAIN HAVE FALLEN' }, severity: 'Severe' },
+    { event: 'Flash Flood Warning', areas: 'Jefferson, AL', office: 'NWS Birmingham AL', min: 110,
+      params: { flashFloodDetection: 'OBSERVED' }, certainty: 'Observed', severity: 'Severe' },
+];
+
+function buildDemoFeatures() {
+    return DEMO_ALERTS.map((d, i) => {
+        const areas = d.areas.split(';');
+        const params = {};
+        for (const [k, v] of Object.entries(d.params)) params[k] = [v];
+        return {
+            id: `demo-${i}`,
+            properties: {
+                event: d.event,
+                areaDesc: d.areas,
+                senderName: d.office,
+                sent: new Date(DEMO_T0 - (8 + i * 3) * 60000).toISOString(),
+                expires: new Date(DEMO_T0 + d.min * 60000).toISOString(),
+                certainty: d.certainty || 'Likely',
+                severity: d.severity,
+                parameters: params,
+                geocode: { UGC: areas.map((_, j) => `Z${j}`) },
+            }
+        };
+    });
 }
 
 // ── ESCAPE UTILITY ───────────────────────────────────────────────
@@ -765,17 +945,16 @@ function esc(str) {
 
 // ── INIT ─────────────────────────────────────────────────────────
 function init() {
-    console.log('=== OVERLAY INIT START ===');
-    console.log('Initial STATE:', STATE);
-    
+    // ?scene=current-situation picks the starting scene (control panel can still switch it)
+    const startScene = PARAMS.get('scene');
+    if (startScene === 'alert-focus' || startScene === 'current-situation') STATE.scene = startScene;
+
+    loadLook();
+    renderBranding();
+
     initBroadcastChannel();
-    console.log('BroadcastChannel initialized');
-
     initWebSocket();
-    console.log('WebSocket initialized');
-
     switchScene(STATE.scene);
-    console.log('Initial scene switched to:', STATE.scene);
 
     // Initial fetch
     fetchAlerts();
@@ -791,8 +970,13 @@ function init() {
     // Clock
     updateClocks();
     clockTimer = setInterval(updateClocks, 1000);
-    
-    console.log('=== OVERLAY INIT COMPLETE ===');
+
+    // Ticker widths change once web fonts finish loading
+    if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(() => {
+            document.querySelectorAll('.ticker-track').forEach(sizeTicker);
+        });
+    }
 }
 
 document.addEventListener('DOMContentLoaded', init);
