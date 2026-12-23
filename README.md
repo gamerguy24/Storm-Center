@@ -2,6 +2,20 @@
 
 Severe weather broadcast overlays and control panel for OBS — live National Weather Service warnings, chaser cams, a scrolling alert ticker, branded scene transitions, and a full control panel, all in one Windows app.
 
+## Screenshots
+
+**Alert Focus** — featured warning, other active warnings, banner and ticker over your live radar
+
+![Alert Focus scene over live radar](docs/screenshots/alert-focus.png)
+
+**Current Situation** — every active tornado, severe thunderstorm and flash flood warning at a glance
+
+![Current Situation scene](docs/screenshots/current-situation.png)
+
+**Control Panel** — switch scenes, pick the featured warning, set transitions and branding
+
+![StormCenter control panel](docs/screenshots/control-panel.png)
+
 ## Download
 
 **[⬇ Download the latest StormCenter installer](https://github.com/gamerguy24/Storm-Center/releases/latest)**
