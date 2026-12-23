@@ -8,6 +8,9 @@
      node server.js     — development; reloads every connected overlay
                           and control panel whenever a file is saved
      StormCenter app    — electron/main.js calls startServer()
+   Copyright (c) 2026 Echo Radar WX. All rights reserved.
+   Protected by Coders Protection and the U.S. Copyright Act,
+   17 U.S.C. § 101 et seq. No license is granted — see LICENSE.
    ================================================================ */
 'use strict';
 

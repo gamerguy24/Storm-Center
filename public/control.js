@@ -2,6 +2,9 @@
    STORMCENTER — control.js
    Control Panel Logic
    Handles: UI controls, state management, NWS data, sync
+   Copyright (c) 2026 Echo Radar WX. All rights reserved.
+   Protected by Coders Protection and the U.S. Copyright Act,
+   17 U.S.C. § 101 et seq. No license is granted — see LICENSE.
    ================================================================ */
 'use strict';
 

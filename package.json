@@ -3,7 +3,8 @@
   "productName": "StormCenter",
   "version": "1.2.0",
   "description": "StormCenter — severe weather overlays and control panel for OBS.",
-  "author": "gamerguy24",
+  "author": "Echo Radar WX",
+  "license": "UNLICENSED",
   "main": "electron/main.js",
   "scripts": {
     "start": "node server.js",
@@ -27,6 +28,7 @@
   "build": {
     "appId": "com.gamerguy24.stormcenter",
     "productName": "StormCenter",
+    "copyright": "Copyright © 2026 Echo Radar WX. All rights reserved.",
     "directories": {
       "output": "dist"
     },

@@ -4,6 +4,9 @@
    control panel in its own window, lives in the system tray so the
    OBS overlay keeps working when the window is closed, and installs
    updates from GitHub Releases.
+   Copyright (c) 2026 Echo Radar WX. All rights reserved.
+   Protected by Coders Protection and the U.S. Copyright Act,
+   17 U.S.C. § 101 et seq. No license is granted — see LICENSE.
    ================================================================ */
 'use strict';
 
